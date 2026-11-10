@@ -16,6 +16,6 @@ Documentation for contributors and maintainers.
 ## Guides
 
 - [Contributing](contributing.md) — prerequisites, build, test, commit style, and PR workflow
-- [CLI Output & Tracing Design](tracing-output-design.md) — Cargo-style verb scrolling, span-driven persistent rows, error reporting, file-log conventions
+- [CLI Output & Tracing Design](tracing-output-design.md) — Cargo-style verb scrolling, single-line aggregate progress, typed diagnostic panels, file-log conventions
 - [Module Layout](module-layout.md) — the living crate-by-crate topology and placement rules
 - [Isolation Race Handling](isolation-pitfalls.md) — ETXTBSY, OverlayFS, and mount-ordering traps

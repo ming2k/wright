@@ -146,12 +146,15 @@ pub const ARCHIVE_METADATA_FILES: &[&str] = &[
 /// (e.g. `/.ABIINFO`) to be checked reliably.
 pub fn is_archive_metadata(path: &Path) -> bool {
     let mut components = path.components().filter(|c| {
-        !matches!(c, std::path::Component::RootDir | std::path::Component::CurDir)
+        !matches!(
+            c,
+            std::path::Component::RootDir | std::path::Component::CurDir
+        )
     });
     match (components.next(), components.next()) {
-        (Some(std::path::Component::Normal(name)), None) => {
-            name.to_str().is_some_and(|s| ARCHIVE_METADATA_FILES.contains(&s))
-        }
+        (Some(std::path::Component::Normal(name)), None) => name
+            .to_str()
+            .is_some_and(|s| ARCHIVE_METADATA_FILES.contains(&s)),
         _ => false,
     }
 }
@@ -160,7 +163,10 @@ pub fn is_archive_metadata(path: &Path) -> bool {
 /// situated at the archive root.
 pub fn is_archive_member(path: &Path, expected_name: &str) -> bool {
     let mut components = path.components().filter(|c| {
-        !matches!(c, std::path::Component::RootDir | std::path::Component::CurDir)
+        !matches!(
+            c,
+            std::path::Component::RootDir | std::path::Component::CurDir
+        )
     });
     match (components.next(), components.next()) {
         (Some(std::path::Component::Normal(name)), None) => name == expected_name,

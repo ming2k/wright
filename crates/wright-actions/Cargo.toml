@@ -1,5 +1,7 @@
 [package]
 name = "wright-actions"
+publish = false
+rust-version.workspace = true
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -10,7 +12,7 @@ bytes = "1"
 chrono = { version = "0.4", features = ["serde"] }
 figment = { version = "0.10.19", features = ["toml", "env"] }
 futures-util = "0.3.32"
-gix = { version = "0.76", default-features = false, features = [
+gix = { version = "0.77", default-features = false, features = [
     "revision",
     "index",
     "worktree-mutation",
@@ -22,7 +24,6 @@ globset = "0.4"
 http-body-util = "0.1"
 hyper = { version = "1", features = ["server", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
-indicatif = "0.18"
 libc = "0.2"
 nix = { version = "0.29", features = ["sched", "mount", "signal", "process", "hostname", "user", "fs"] }
 owo-colors = "4"
@@ -40,6 +41,7 @@ toml = "0.8"
 tracing = "0.1"
 tracing-appender = "0.2.5"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json", "time"] }
+unicode-width = "0.2"
 uuid = { version = "1", features = ["v4", "serde"] }
 walkdir = "2"
 zstd = "0.13"

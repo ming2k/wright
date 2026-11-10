@@ -342,7 +342,11 @@ impl Mold {
                     #[cfg(unix)]
                     {
                         use std::os::unix::fs::PermissionsExt;
-                        let _ = tokio::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o755)).await;
+                        let _ = tokio::fs::set_permissions(
+                            parent,
+                            std::fs::Permissions::from_mode(0o755),
+                        )
+                        .await;
                     }
                 }
                 if let Err(e) = link_or_copy(&file_path, &dest_path).await {
@@ -363,7 +367,11 @@ impl Mold {
                     #[cfg(unix)]
                     {
                         use std::os::unix::fs::PermissionsExt;
-                        let _ = tokio::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o755)).await;
+                        let _ = tokio::fs::set_permissions(
+                            parent,
+                            std::fs::Permissions::from_mode(0o755),
+                        )
+                        .await;
                     }
                 }
                 tokio::fs::symlink(&target, &dest_path).await.map_err(|e| {
@@ -426,7 +434,11 @@ async fn hard_link_all(src_dir: &Path, dest_dir: &Path) -> Result<()> {
                     #[cfg(unix)]
                     {
                         use std::os::unix::fs::PermissionsExt;
-                        let _ = tokio::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o755)).await;
+                        let _ = tokio::fs::set_permissions(
+                            parent,
+                            std::fs::Permissions::from_mode(0o755),
+                        )
+                        .await;
                     }
                 }
 
@@ -466,8 +478,8 @@ async fn hard_link_all(src_dir: &Path, dest_dir: &Path) -> Result<()> {
                             }
                             #[cfg(not(unix))]
                             {
-                                let _ =
-                                    tokio::fs::set_permissions(&dest_path, meta.permissions()).await;
+                                let _ = tokio::fs::set_permissions(&dest_path, meta.permissions())
+                                    .await;
                             }
                         }
                         dirs_to_visit.push(path);

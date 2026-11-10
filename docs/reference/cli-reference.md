@@ -32,8 +32,9 @@ naming the command that migrates it.
 | `--db <PATH>` | Override the system database path |
 | `-v`, `-vv` | Increase log verbosity (`-v` = debug, `-vv` = trace; default is info) |
 | `--quiet` | Reduce log output to warnings and errors only |
+| `--color <MODE>` | ANSI colour policy: `auto`, `always`, or `never`; `auto` requires a TTY and an unset `NO_COLOR` |
 
-All four global options may appear before or after the subcommand. `-v` and
+All global options may appear before or after the subcommand. `-v` and
 `--quiet` conflict. Commands that operate on a target filesystem expose their
 own `--root <PATH>` option.
 
@@ -45,8 +46,9 @@ every command: `-f` = `--force`, `-n` = `--dry-run`, `-c` = `--fresh`,
 ## Errors and Exit Status
 
 A failed command prints a multi-line failure report on stderr and exits with
-status 1; no command exits mid-operation. Two commands keep their own machine
-contracts:
+status 1; no command exits mid-operation. Invalid command-line syntax also uses
+the diagnostic block and exits with status 2. Two commands keep their own
+machine contracts:
 
 - `wright check` exits 0 when everything resolves and 1 when any check fails,
   so it is suitable for CI gates.
@@ -102,7 +104,8 @@ wright install gcc --match=all
 | `-c`, `--fresh` | Wipe the forge workspace before building plans that need an update, so they forge from scratch; does not redeploy up-to-date plans |
 | `--no-cache` | Cold install: transactionally purge `source_dir` and the CAS `store_dir` (a verified pinned `http` input is kept), then rebuild the selected plans from freshly fetched sources, bypassing the charge marker, forge checkpoints, staging cache, layers, CAS lookup, and deploy hash-skip. Stronger than `--fresh`; never deletes `parts_dir` archives. Preview with `-n` |
 | `-f`, `--force` | Cleanly reforge and redeploy, including up-to-date plans |
-| `-n`, `--dry-run` | Fully resolve the wave plan and print it (`[dry-run] install -> <root>`, then one `batch N:` line per batch) without forging or deploying |
+| `-n`, `--dry-run` | Fully resolve the transaction, print the package table, and print the wave plan without forging or deploying |
+| `-y`, `--yes` | Skip the interactive transaction confirmation; non-TTY stdin skips it automatically |
 | `--root <PATH>` | Operate on this target root instead of `/` |
 
 ### `wright upgrade <TARGET...>`

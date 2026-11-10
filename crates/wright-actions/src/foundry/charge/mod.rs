@@ -119,7 +119,7 @@ impl Charge {
 
         // Don't start a fresh fetch/extract if the user already cancelled.
         if crate::cancellation::is_cancelled() {
-            return Err(WrightError::ForgeError("cancelled by user".into()));
+            return Err(WrightError::Cancelled);
         }
 
         // Ensure source directory exists and is clean.

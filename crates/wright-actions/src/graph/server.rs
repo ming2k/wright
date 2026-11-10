@@ -42,7 +42,7 @@ pub async fn serve(listener: TcpListener, config: GlobalConfig, db_path: PathBuf
     let addr = listener
         .local_addr()
         .context("failed to read bound address")?;
-    crate::outln!("Serving plan graph at http://{}/ (Ctrl-C to stop)", addr);
+    crate::cli_output!("Serving plan graph at http://{}/ (Ctrl-C to stop)", addr);
     let shared = Arc::new(Shared { config, db_path });
     run(listener, shared, tokio::signal::ctrl_c()).await
 }

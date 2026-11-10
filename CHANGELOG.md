@@ -1,5 +1,26 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+- **Fine-grained consumer ABI intersection and GNU symbol versioning (ADR-0058).** ELF ABI extraction preserves default and compatibility symbol versions; missing exports are intersected with each reverse dependent's imported symbols, so only consumers that actually use a removed symbol are rebuilt. The pre-update ABI snapshot now records imported symbols as well as exported libraries.
+- **`--color=auto|always|never` global option.** `auto` (default) colours only when stderr is a TTY and `NO_COLOR` is unset; `always` forces ANSI; `never` emits no colour escapes.
+- **Interactive transaction confirmation for `install`.** The resolved package table is printed before the build flow; a TTY prompts `:: Proceed with installation? [Y/n]`. `--yes` (or non-TTY stdin) skips the prompt.
+- **Block diagnostic panels.** Failures now render `error:` / `-->` / `|` / `=` / `help:` blocks, embedding the last 20 lines of a failed build stage's log. Integrity failures carry typed `location`, `expected`, and `actual` fields (ADR-0059).
+- **Typed diagnostics and one fatal-error boundary (ADR-0060).** `wright-model::diagnostic::Diagnostic` carries headline, location, notes, log path, and help as data; `util::diagnostic::report_fatal_error` is the only fatal CLI renderer. Bootstrap config errors, Clap syntax errors, panics, and isolation-helper failures now adapt into the same block. String parsing of `path:` / `(see log:)` metadata is removed. The full ANSI-free block is also recorded in the daily log as `command.diagnostic`, including per-task log tails for multi-failure batches.
+- **Supply-chain policy gate.** `deny.toml` defines the advisory, license, wildcard, and registry policy, and CI runs `cargo deny check` as a required job. The lockfile is updated to clear current RustSec advisories, including the `zip`, `zstd`, `gix`, `h2`, `rustls`, and SQLite dependencies.
+
+### Changed
+- **Terminal output uses one aggregate progress row.** Concurrent spans are summarized as `target(stage)` labels on a single bottom line with `completed/total` counts. The row is width-checked, truncated with `...`, throttled to 20 FPS, and disabled entirely on non-TTY stderr (ADR-0059).
+- **Status-word colours are phase-specific.** Preparation, network, verification, and removal verbs are bold cyan; build progression and success are bold green; `Failed`/`Aborted` are bold red. Only the 12-column status word (or diagnostic symbols) is coloured.
+- **Status bodies are width-safe.** Local paths shorten to `~/…` or cwd-relative form; over-long lines truncate with `...`; verbose wrapping uses a 13-space hanging indent.
+- **Human-readable dry-run and lifecycle messages move to stderr.** stdout remains reserved for machine-readable query output and pipeline data.
+- **Non-terminal findings are warnings.** Per-check `check`/`doctor` failures, owner lookups, and timeout notices no longer emit a second `error:` line before the fatal block. `report_task_failure` remains the only intentional one-line error while batch siblings are still running.
+- **Removed the unused `cli_error!` / `cli_failed!` / `cli_aborted!` macros.** Fatal errors are returned through `WrightError::diagnostic`; non-terminal findings use `cli_warn!`.
+- **External text is terminal-safe.** Status bodies and diagnostic fields strip ANSI escapes and C0 control characters before rendering; log tails are sanitized as well.
+- **Graceful cancellation exits 130.** The first SIGINT/SIGTERM rolls back active work and exits with the conventional interrupt status; a second signal force-quits. Cancellation does not render a fatal diagnostic block.
+- **Minimum supported Rust version is 1.88.** The workspace declares `rust-version = "1.88"`, required by `edition = "2024"` and the updated `zip` dependency.
+
 ## [5.8.5] - 2026-10-27
 
 ### Added

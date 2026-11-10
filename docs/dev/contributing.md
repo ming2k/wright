@@ -7,20 +7,22 @@ pipeline enforces. Read it once before opening a pull request.
 
 | Tool | Version | Notes |
 |------|---------|-------|
-| Rust | 1.85 or newer | `edition = "2024"` requires it |
+| Rust | 1.88 or newer | `edition = "2024"` and the `zip` dependency require it |
 | C toolchain | any | `cc` / `gcc` / `clang`, for vendored C deps |
+| CMake | any | Builds `aws-lc-sys`, pulled in by the TLS transport |
 | pkg-config | any | Locates system libraries at build time |
 
 System libraries are needed for the non-vendored link steps:
 
 ```bash
 sudo apt-get install -y libsqlite3-dev liblzma-dev libbz2-dev libzstd-dev \
-  pkg-config bubblewrap
+  pkg-config cmake bubblewrap
 ```
 
 The remaining vendored C dependencies (`zstd`, `lzma`, `sqlite` when the
-system package is absent) build with the C toolchain alone; git operations
-use the pure-Rust `gix` crate, so no OpenSSL or libgit2 build is involved.
+system package is absent, and `aws-lc` for TLS) build with the C toolchain
+and CMake; git operations use the pure-Rust `gix` crate, so no OpenSSL or
+libgit2 build is involved.
 `bubblewrap` is optional — integration tests that need namespace isolation
 skip themselves when it is unavailable.
 
@@ -68,10 +70,12 @@ Two gates must pass before pushing:
 cargo fmt --all                      # apply
 cargo fmt --all -- --check           # CI mode: fails instead of writing
 cargo clippy --workspace --all-targets -- -D warnings
+cargo deny check                     # advisories, licenses, bans, registries
 ```
 
-CI fails the build on any `clippy` warning or any `rustfmt` diff. Run
-both locally before opening a pull request.
+CI fails the build on any `clippy` warning, any `rustfmt` diff, or any
+supply-chain policy violation. Install the supply-chain checker once with
+`cargo install cargo-deny --locked`.
 
 ## Commit conventions
 
@@ -93,8 +97,8 @@ as `docs:`.
 ## Pull request workflow
 
 1. Open the PR against `main`.
-2. CI runs three jobs in parallel: `rustfmt`, `clippy`, `build & test`.
-   All three must be green.
+2. CI runs four jobs in parallel: `rustfmt`, `clippy`, `supply chain`,
+   and `build & test`. All four must be green.
 3. If the PR touches code with a corresponding documentation surface
    (see [Code-to-Doc Synchronization](standards/workflow.md#2-code-to-doc-synchronization)),
    state in the PR description whether the documentation was updated or why not.

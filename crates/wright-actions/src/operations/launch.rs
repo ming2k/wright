@@ -142,6 +142,7 @@ pub async fn execute_launch(
         part_store: &part_store,
         run_hooks: false,
         dry_run: false,
+        assume_yes: true,
         resolved_build_set: None,
         inhibit_rebuild: false,
     })
@@ -149,7 +150,7 @@ pub async fn execute_launch(
 
     run_hooks(root_dir, &plan.hooks).await?;
 
-    crate::outln!("launched {} -> {}", plan.label, root_dir.display());
+    crate::cli_output!("launched {} -> {}", plan.label, root_dir.display());
     Ok(())
 }
 
@@ -228,25 +229,25 @@ fn dedup(v: Vec<PathBuf>) -> Vec<PathBuf> {
 // ── Dry run ────────────────────────────────────────────────────────────
 
 fn print_dry_run(plan: &LaunchPlan, root_dir: &Path) {
-    crate::outln!("[dry-run] {} -> {}", plan.label, root_dir.display());
-    crate::outln!(
+    crate::cli_output!("[dry-run] {} -> {}", plan.label, root_dir.display());
+    crate::cli_output!(
         "[dry-run] would forge and deploy {} plan(s):",
         plan.targets.len()
     );
     for t in &plan.targets {
-        crate::outln!("  {t}");
+        crate::cli_output!("  {t}");
     }
     if !plan.provides.is_empty() {
-        crate::outln!(
+        crate::cli_output!(
             "[dry-run] would assume {} external(s):",
             plan.provides.len()
         );
         for p in &plan.provides {
-            crate::outln!("  {} {}", p.name, p.version);
+            crate::cli_output!("  {} {}", p.name, p.version);
         }
     }
     if !plan.hooks.is_empty() {
-        crate::outln!(
+        crate::cli_output!(
             "[dry-run] would run {} post-launch hook(s)",
             plan.hooks.len()
         );
@@ -517,7 +518,7 @@ async fn run_hooks(root_dir: &Path, hooks: &[Hook]) -> Result<()> {
         // Stop launching hooks if the user cancelled during the install phase
         // or between hooks.
         if crate::cancellation::is_cancelled() {
-            return Err(forge_err("cancelled by user"));
+            return Err(WrightError::Cancelled);
         }
 
         match hook.stage {

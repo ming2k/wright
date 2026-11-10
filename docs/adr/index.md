@@ -22,7 +22,7 @@
 | [ADR-0018](0018-unified-cli-porcelain-plumbing.md) | Unified CLI with porcelain–plumbing separation and convergent file layout | Accepted (file layout superseded by ADR-0020) |
 | [ADR-0019](0019-cas-delivery-recovery.md) | Two-layer CAS + WAL recovery for delivery | Accepted |
 | [ADR-0020](0020-merge-cli-and-commands-directories.md) | Merge `src/cli/` and `src/commands/` into a single directory | Accepted |
-| [ADR-0021](0021-cargo-style-span-driven-output.md) | Cargo-style span-driven CLI output (+ companion correctness fixes) | Accepted |
+| [ADR-0021](0021-cargo-style-span-driven-output.md) | Cargo-style span-driven CLI output (+ companion correctness fixes) | Accepted (live-row, colour, and failure-report sections refined by ADR-0059) |
 | [ADR-0022](0022-git-fetch-via-libgit2-no-system-git.md) | Git source fetching via libgit2, never the system `git` | Superseded by ADR-0035 |
 | [ADR-0023](0023-parts-as-maintenance-ledger.md) | Parts are maintenance-ledger artifacts, not distribution products | Accepted |
 | [ADR-0024](0024-workdir-source-names-are-original-basenames.md) | Work-directory source names are original basenames | Accepted |
@@ -59,3 +59,6 @@
 | [ADR-0055](0055-plan-drift-covers-bundled-sources.md) | Plan drift covers the whole plan, not just plan.toml | Accepted |
 | [ADR-0056](0056-explicit-cold-builds.md) | Explicit cold builds: `--no-cache` purges shared caches and denies every reuse decision | Superseded by ADR-0057 |
 | [ADR-0057](0057-transactional-cold-purge-and-trust-boundary.md) | Transactional cold purge: cache trust boundary, atomic cleanup, exact accounting | Accepted |
+| [ADR-0058](0058-fine-grained-consumer-abi-intersection-and-gnu-symbol-versioning.md) | Fine-grained consumer ABI intersection and GNU symbol versioning | Accepted |
+| [ADR-0059](0059-width-safe-single-line-terminal-output.md) | Width-safe single-line terminal output and diagnostic panels | Accepted (error-reporting refined by ADR-0060) |
+| [ADR-0060](0060-typed-diagnostics-and-single-fatal-error-boundary.md) | Typed diagnostics and a single fatal-error boundary | Accepted |

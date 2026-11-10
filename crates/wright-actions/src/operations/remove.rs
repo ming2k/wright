@@ -38,10 +38,10 @@ pub async fn execute_remove(
     }
 
     if dry_run {
-        crate::outln!("[dry-run] remove -> {}", root_dir.display());
-        crate::outln!("[dry-run] would remove {} part(s):", plan.targets.len());
+        crate::cli_output!("[dry-run] remove -> {}", root_dir.display());
+        crate::cli_output!("[dry-run] would remove {} part(s):", plan.targets.len());
         for name in &plan.targets {
-            crate::outln!("  {}", name);
+            crate::cli_output!("  {}", name);
         }
         return Ok(());
     }
@@ -110,7 +110,10 @@ pub async fn execute_remove(
             }
             let _ = wright_registry::delivery::rollback_delivery(db, tx_id).await;
             let _ = wright_registry::delivery::cleanup_delivery(db, tx_id).await;
-            tracing::error!(event = "remove.failed", part_name = %name, error = %e, "Removal failed");
+            // The terminal failure block is rendered by the binary entry
+            // point; keep this event file-log only so the same failure is not
+            // printed twice.
+            tracing::debug!(event = "remove.failed", part_name = %name, error = %e, "Removal failed");
             return Err(WrightError::context(format!("remove {}", name), e));
         }
         if let Some(op_id) = op_ids.get(name) {

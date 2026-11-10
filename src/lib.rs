@@ -4,10 +4,7 @@ pub use wright_actions::{
     action, config, error, foundry, graph, identify, isolation, ledger, operations, query, resolve,
     seal, transaction,
 };
-pub use wright_actions::{
-    cli_aborted, cli_action, cli_error, cli_failed, cli_output, cli_span, cli_warn, errln, out,
-    outln,
-};
+pub use wright_actions::{cli_action, cli_output, cli_span, cli_warn, errln, out, outln};
 
 pub use wright_cache as cache;
 pub use wright_plan as plan;
@@ -43,8 +40,8 @@ pub mod part {
 /// lower-level crates.
 pub mod util {
     pub use wright_actions::util::{
-        checksum, compact_path, display, download, logging, output, progress, sanitize_filename,
-        stdin, timing,
+        checksum, compact_path, diagnostic, display, download, logging, output, panel, progress,
+        sanitize_filename, stdin, term, timing,
     };
 
     pub mod compress {

@@ -4,6 +4,7 @@
 //! process-execution code. Keeping the dependency-free model small prevents it
 //! from becoming a generic `common` crate.
 
+pub mod diagnostic;
 pub mod isolation;
 pub mod pipeline;
 pub mod version;

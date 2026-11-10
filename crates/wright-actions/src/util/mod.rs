@@ -1,11 +1,14 @@
 pub mod checksum;
+pub mod diagnostic;
 pub mod display;
 pub mod download;
 pub mod fs;
 pub mod logging;
 pub mod output;
+pub mod panel;
 pub mod progress;
 pub mod stdin;
+pub mod term;
 pub mod timing;
 
 /// Compact a file path for logging by replacing middle segments with `…`

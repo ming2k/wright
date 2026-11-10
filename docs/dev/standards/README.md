@@ -56,6 +56,7 @@ The documentation rules in this directory are checked, not merely stated:
 cargo test --test doc_governance   # links, audience firewall, root whitelist, ADR frontmatter
 cargo fmt --all -- --check
 cargo clippy --all-targets -- -D warnings
+cargo deny check                   # advisories, licenses, bans, registries
 cargo test --workspace
 ```
 

@@ -23,7 +23,7 @@ use tracing::info;
 
 use crate::config::GlobalConfig;
 use crate::resolve::BuildExecutionPlan;
-use crate::util::logging::report_task_failure;
+use crate::util::diagnostic::report_task_failure;
 
 pub struct DriveOptions<'a> {
     pub config: &'a GlobalConfig,
@@ -51,10 +51,12 @@ where
     let task_fn = Arc::new(tokio::sync::Mutex::new(task_fn));
     let semaphore = Arc::new(Semaphore::new(concurrency.max(1)));
     let total_batches = plan.batches().len();
+    let total_tasks: usize = plan.batches().iter().map(Vec::len).sum();
+    let _progress = crate::util::progress::ProgressSession::begin(total_tasks, "Building");
 
     for (batch_idx, batch) in plan.batches().iter().enumerate() {
         if *cancel.borrow() {
-            return Err(WrightError::ForgeError("cancelled by user".into()));
+            return Err(WrightError::Cancelled);
         }
 
         let current_batch = batch_idx + 1;
@@ -142,6 +144,7 @@ where
 
     while let Some((task, result)) = stream.next().await {
         pending -= 1;
+        crate::util::progress::task_finished();
         match result {
             Ok(()) => {}
             Err(error) => {
@@ -165,7 +168,7 @@ where
     }
 
     if cancelled {
-        return Err(WrightError::ForgeError("cancelled by user".into()));
+        return Err(WrightError::Cancelled);
     }
 
     if !failures.is_empty() {
@@ -280,10 +283,11 @@ mod tests {
             .await
             .unwrap_err();
 
-        let WrightError::ForgeError(msg) = err else {
-            panic!("expected ForgeError, got {err:?}");
-        };
-        assert_eq!(msg, "cancelled by user");
+        assert!(
+            matches!(&err, WrightError::Cancelled),
+            "expected Cancelled, got {err:?}"
+        );
+        assert_eq!(err.to_string(), "cancelled by user");
     }
 
     #[tokio::test]

@@ -258,7 +258,7 @@ impl Foundry {
             error: result
                 .as_ref()
                 .err()
-                .map(|e| crate::util::logging::flatten_error_causes(e)),
+                .map(|e| crate::util::diagnostic::flatten_error_causes(e)),
             full,
             duration_secs: summary.total.as_secs_f64(),
             stages: summary
@@ -470,7 +470,7 @@ impl Foundry {
             info!(
                 event = "build.failed",
                 plan_name = %plan_name,
-                error = %crate::util::logging::flatten_error_causes(&e),
+                error = %crate::util::diagnostic::flatten_error_causes(&e),
                 "Forge failed"
             );
             return Err(e);

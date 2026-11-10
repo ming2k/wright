@@ -50,8 +50,8 @@ async fn execute_verify_installed(config: &GlobalConfig) -> Result<()> {
     for (name, issues) in &failed {
         crate::util::progress::term_println(&format!(
             "             - {}: {}",
-            name,
-            issues.join("; ")
+            crate::util::term::sanitize_single_line(name),
+            crate::util::term::sanitize_single_line(&issues.join("; "))
         ));
     }
 

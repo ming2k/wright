@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Stdio, exit};
 
 use serde::{Deserialize, Serialize};
+use wright_model::diagnostic::Diagnostic;
 
 use super::error::{IsolationError, Result};
 use super::{IsolationConfig, IsolationLevel, IsolationOutput, ResourceLimits};
@@ -29,6 +30,52 @@ impl WirePath {
 
     fn into_path(self) -> PathBuf {
         PathBuf::from(OsString::from_vec(self.0))
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct HelperDiagnostic {
+    headline: String,
+    location: Option<WirePath>,
+    notes: Vec<String>,
+    log_path: Option<WirePath>,
+    help: Option<String>,
+}
+
+impl HelperDiagnostic {
+    fn from_isolation(error: &IsolationError) -> Self {
+        match error {
+            IsolationError::Diagnostic(diagnostic) => Self::from((**diagnostic).clone()),
+            other => Self {
+                headline: other.to_string(),
+                location: None,
+                notes: Vec::new(),
+                log_path: None,
+                help: None,
+            },
+        }
+    }
+
+    fn into_diagnostic(self) -> Diagnostic {
+        Diagnostic {
+            headline: self.headline,
+            location: self.location.map(WirePath::into_path),
+            notes: self.notes,
+            log_path: self.log_path.map(WirePath::into_path),
+            help: self.help,
+        }
+    }
+}
+
+impl From<Diagnostic> for HelperDiagnostic {
+    fn from(diagnostic: Diagnostic) -> Self {
+        Self {
+            headline: diagnostic.headline,
+            location: diagnostic.location.as_deref().map(WirePath::from_path),
+            notes: diagnostic.notes,
+            log_path: diagnostic.log_path.as_deref().map(WirePath::from_path),
+            help: diagnostic.help,
+        }
     }
 }
 
@@ -135,7 +182,7 @@ impl HelperRequest {
 enum HelperState {
     Ready,
     Complete,
-    Error(String),
+    Error(HelperDiagnostic),
 }
 
 pub(super) fn run_parent(
@@ -175,14 +222,36 @@ pub(super) fn run_parent(
         .map_err(|error| IsolationError::io("start isolation helper", error))?;
 
     let output = super::process::supervise(child, config, false)?;
-    match read_state(status_file.path())? {
+    let state = match read_state(status_file.path()) {
+        Ok(state) => state,
+        Err(error) => return Err(helper_protocol_failure(error, &output)),
+    };
+    match state {
         HelperState::Complete => Ok(output),
-        HelperState::Error(message) => Err(IsolationError::Setup(message)),
+        HelperState::Error(diagnostic) => Err(IsolationError::Diagnostic(Box::new(
+            diagnostic.into_diagnostic(),
+        ))),
         HelperState::Ready if !output.status.success() => Ok(output),
-        HelperState::Ready => Err(IsolationError::Setup(
-            "isolation helper exited without completing its request".to_string(),
+        HelperState::Ready => Err(helper_protocol_failure(
+            IsolationError::Setup(
+                "isolation helper exited without completing its request".to_string(),
+            ),
+            &output,
         )),
     }
+}
+
+fn helper_protocol_failure(error: IsolationError, output: &IsolationOutput) -> IsolationError {
+    let mut diagnostic = Diagnostic::new("isolation helper failed")
+        .note(error.to_string())
+        .help("rerun with `-v`; if the failure persists, report this diagnostic");
+    let tail = output.stderr.tail.trim();
+    if !tail.is_empty() {
+        for line in tail.lines() {
+            diagnostic = diagnostic.note(format!("  {}", line.trim_end()));
+        }
+    }
+    IsolationError::Diagnostic(Box::new(diagnostic))
 }
 
 fn write_state(path: &Path, state: &HelperState) -> std::io::Result<()> {
@@ -221,7 +290,10 @@ pub(super) fn run_helper_process() -> ! {
     let (status_path, config, command, args) = match request.into_parts() {
         Ok(parts) => parts,
         Err(error) => {
-            let _ = write_state(&status_path, &HelperState::Error(error.to_string()));
+            let _ = write_state(
+                &status_path,
+                &HelperState::Error(HelperDiagnostic::from_isolation(&error)),
+            );
             exit(125);
         }
     };
@@ -239,7 +311,10 @@ pub(super) fn run_helper_process() -> ! {
             propagate_status(status)
         }
         Err(error) => {
-            let _ = write_state(&status_path, &HelperState::Error(error.to_string()));
+            let _ = write_state(
+                &status_path,
+                &HelperState::Error(HelperDiagnostic::from_isolation(&error)),
+            );
             exit(125);
         }
     }
@@ -322,6 +397,28 @@ mod tests {
             Ok(_) => panic!("an incompatible helper must not be accepted"),
             Err(error) => error,
         };
-        assert!(error.to_string().contains("did not acknowledge"));
+        let IsolationError::Diagnostic(diagnostic) = error else {
+            panic!("expected a structured helper diagnostic, got {error:?}");
+        };
+        assert!(
+            diagnostic
+                .notes
+                .iter()
+                .any(|note| note.contains("did not acknowledge")),
+            "{diagnostic:?}"
+        );
+    }
+
+    #[test]
+    fn helper_diagnostic_roundtrips_through_the_wire() {
+        let diagnostic = Diagnostic::new("failed to enter namespace")
+            .location("/proc/self/ns/user")
+            .note("permission denied")
+            .log("/tmp/isolation.log")
+            .help("run with -v");
+        let wire = HelperDiagnostic::from(diagnostic.clone());
+        let bytes = serde_json::to_vec(&wire).unwrap();
+        let decoded: HelperDiagnostic = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(decoded.into_diagnostic(), diagnostic);
     }
 }

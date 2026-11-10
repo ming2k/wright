@@ -7,9 +7,33 @@
 //!
 //! This is step 1 of the four-step Delivery flow: resolve → build → seal → deploy.
 
+/// Write one stdout line, treating a closed reader as normal termination.
+///
+/// Resolve reports are a data channel (`wright lint | head`); a broken pipe
+/// must not panic or surface as an internal error.
+pub(crate) fn write_stdout(args: std::fmt::Arguments<'_>) {
+    use std::io::Write;
+
+    let mut stdout = std::io::stdout().lock();
+    let result = stdout
+        .write_fmt(args)
+        .and_then(|()| stdout.write_all(b"\n"))
+        .and_then(|()| stdout.flush());
+    match result {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => {
+            std::process::exit(0);
+        }
+        Err(error) => panic!("failed printing to stdout: {error}"),
+    }
+}
+
 macro_rules! outln {
+    () => {
+        $crate::write_stdout(format_args!(""))
+    };
     ($($arg:tt)*) => {
-        println!($($arg)*)
+        $crate::write_stdout(format_args!($($arg)*))
     };
 }
 pub(crate) use outln;

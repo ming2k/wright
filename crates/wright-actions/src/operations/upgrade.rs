@@ -45,15 +45,15 @@ pub async fn execute_upgrade(
         if targets.is_empty() {
             if !quiet {
                 if no_cache {
-                    crate::outln!("no installed plans to rebuild");
+                    crate::cli_output!("no installed plans to rebuild");
                 } else {
-                    crate::outln!("all plans are up to date");
+                    crate::cli_output!("all plans are up to date");
                 }
             }
             return Ok(());
         }
         if !quiet {
-            crate::outln!("found {} plan(s) to upgrade", targets.len());
+            crate::cli_output!("found {} plan(s) to upgrade", targets.len());
         }
     } else {
         // For explicit targets: validate that targets exist and are installed.
@@ -63,7 +63,7 @@ pub async fn execute_upgrade(
             targets = filter_outdated_targets(&targets, config, db_path).await?;
             if targets.is_empty() {
                 if !quiet {
-                    crate::outln!("specified plans are already up to date");
+                    crate::cli_output!("specified plans are already up to date");
                 }
                 return Ok(());
             }
@@ -106,7 +106,7 @@ pub async fn execute_upgrade(
 
     if build_set.names.is_empty() {
         if !quiet {
-            crate::outln!("nothing to upgrade");
+            crate::cli_output!("nothing to upgrade");
         }
         return Ok(());
     }
@@ -168,16 +168,16 @@ pub async fn execute_upgrade(
             let purge = cache_purge::plan(config, db_path, &keep, &config.general.parts_dir)?;
             crate::cli_action!("Dry-run", "would purge {}", cache_purge::summary(&purge));
         }
-        crate::outln!("[dry-run] upgrade -> {}", root_dir.display());
-        crate::outln!(
+        crate::cli_output!("[dry-run] upgrade -> {}", root_dir.display());
+        crate::cli_output!(
             "[dry-run] would rebuild and deploy {} plan(s):",
             build_set.names.len()
         );
         for name in &build_set.names {
             if target_set.contains(name.as_str()) {
-                crate::outln!("  {}", name);
+                crate::cli_output!("  {}", name);
             } else {
-                crate::outln!("  {}", describe_extra(name));
+                crate::cli_output!("  {}", describe_extra(name));
             }
         }
         return Ok(());
@@ -204,6 +204,7 @@ pub async fn execute_upgrade(
         build_opts: None,
         run_hooks: true,
         dry_run: false,
+        assume_yes: true,
         resolved_build_set: Some(build_set),
         inhibit_rebuild: !no_inhibit_rebuild && config.build.inhibit_abi_rebuild && !no_cache,
     })

@@ -115,6 +115,10 @@ pub struct InstallArgs {
     #[arg(long, short = 'n')]
     pub dry_run: bool,
 
+    /// Assume yes for the interactive transaction confirmation
+    #[arg(long, short = 'y')]
+    pub yes: bool,
+
     /// Alternate root directory for file operations
     #[arg(long)]
     pub root: Option<PathBuf>,
@@ -198,6 +202,7 @@ pub async fn run(args: InstallArgs, ctx: &Context<'_>) -> Result<()> {
         build_opts: None,
         run_hooks: true,
         dry_run: args.dry_run,
+        assume_yes: args.yes,
         resolved_build_set: None,
         inhibit_rebuild: !args.no_inhibit_rebuild
             && ctx.config.build.inhibit_abi_rebuild

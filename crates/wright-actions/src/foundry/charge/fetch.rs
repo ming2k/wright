@@ -152,12 +152,29 @@ impl Charge {
                     .await
                     .map_err(|e| WrightError::context("download join", e))??;
                     if !skip_verify {
-                        let actual_hash = checksum::sha256_file(&dest)?;
+                        let actual_hash = checksum::sha256_file(&dest).map_err(|error| {
+                            WrightError::diagnostic_with_source(
+                                crate::error::Diagnostic::new(format!(
+                                    "failed to verify source `{filename}`"
+                                ))
+                                .location(&dest)
+                                .note("could not read the downloaded source file")
+                                .help("check source-cache permissions and retry"),
+                                error,
+                            )
+                        })?;
                         if actual_hash != http.sha256 {
-                            return Err(WrightError::ValidationError(format!(
-                                "Downloaded file {} failed verification!\n  Expected: {}\n  Actual:   {}",
-                                filename, http.sha256, actual_hash
-                            )));
+                            return Err(WrightError::diagnostic(
+                                crate::error::Diagnostic::new(format!(
+                                    "failed to verify integrity of `{filename}`"
+                                ))
+                                .location(&dest)
+                                .note(format!("expected: {}", http.sha256))
+                                .note(format!("  actual: {}", actual_hash))
+                                .help(
+                                    "try running `wright clean --sources` to re-fetch corrupted archives",
+                                ),
+                            ));
                         }
                     }
                 }
@@ -170,13 +187,13 @@ impl Charge {
                     .expect("local sources are always cached");
                 let label = progress::source_label(&processed_path);
                 let _span = crate::cli_span!("Fetching", "{} ({})", label, manifest.metadata.name);
-                tokio::fs::copy(&local_path, &dest).await.map_err(|e| {
-                    WrightError::context(
-                        format!(
-                            "failed to copy local file {} to cache",
-                            local_path.display()
-                        ),
-                        e,
+                tokio::fs::copy(&local_path, &dest).await.map_err(|error| {
+                    WrightError::diagnostic_with_source(
+                        crate::error::Diagnostic::new(format!("failed to fetch `{label}`"))
+                            .location(&local_path)
+                            .note("could not copy the local source into the cache")
+                            .help("check the source path and cache-directory permissions"),
+                        error,
                     )
                 })?;
             }

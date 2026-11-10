@@ -206,8 +206,8 @@ script = "install -Dm644 upstream-*/a.txt ${{STAGING_DIR}}/etc/payload"
     let (ok, stdout, stderr) = wright(&config, &["build", "git-pkg", "--dry-run"]);
     assert!(ok, "build dry run failed: stdout={stdout} stderr={stderr}");
     assert!(
-        stdout.contains("batch 1"),
-        "a dry run must resolve the execution plan: {stdout}"
+        stderr.contains("batch 1"),
+        "a dry run must resolve the execution plan on stderr: {stderr}"
     );
     assert!(unrelated_source.exists() && unrelated_store.exists());
 
@@ -220,8 +220,8 @@ script = "install -Dm644 upstream-*/a.txt ${{STAGING_DIR}}/etc/payload"
         "expected a purge preview: stdout={stdout} stderr={stderr}"
     );
     assert!(
-        stdout.contains("batch 1"),
-        "a dry run must resolve the execution plan, not just echo targets: {stdout}"
+        stderr.contains("batch 1"),
+        "a dry run must resolve the execution plan on stderr, not just echo targets: {stderr}"
     );
     assert!(
         unrelated_source.exists(),
@@ -337,7 +337,7 @@ script = "install -Dm644 upstream-*/a.txt ${{STAGING_DIR}}/etc/payload"
         "cold upgrade dry run failed: stdout={stdout} stderr={stderr}"
     );
     assert!(
-        stdout.contains("git-pkg"),
-        "cold `upgrade all` must list the installed plan: {stdout}"
+        stderr.contains("git-pkg"),
+        "cold `upgrade all` must list the installed plan on stderr: {stderr}"
     );
 }

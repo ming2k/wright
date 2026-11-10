@@ -343,29 +343,41 @@ fn test_staging_and_archive_sealing_permissions_under_strict_umask() {
     let extracted_helper = extracted_nested.join("helper");
     let extracted_lisp = extracted_share.join("init.el");
 
-    let nested_mode =
-        std::fs::metadata(&extracted_nested).unwrap().permissions().mode() & 0o777;
+    let nested_mode = std::fs::metadata(&extracted_nested)
+        .unwrap()
+        .permissions()
+        .mode()
+        & 0o777;
     assert_eq!(
         nested_mode, 0o755,
         "unpacked directory must be 0755, got {nested_mode:o}"
     );
 
-    let share_mode =
-        std::fs::metadata(&extracted_share).unwrap().permissions().mode() & 0o777;
+    let share_mode = std::fs::metadata(&extracted_share)
+        .unwrap()
+        .permissions()
+        .mode()
+        & 0o777;
     assert_eq!(
         share_mode, 0o755,
         "unpacked directory must be 0755, got {share_mode:o}"
     );
 
-    let helper_mode =
-        std::fs::metadata(&extracted_helper).unwrap().permissions().mode() & 0o777;
+    let helper_mode = std::fs::metadata(&extracted_helper)
+        .unwrap()
+        .permissions()
+        .mode()
+        & 0o777;
     assert_eq!(
         helper_mode, 0o755,
         "unpacked executable must be 0755, got {helper_mode:o}"
     );
 
-    let lisp_mode =
-        std::fs::metadata(&extracted_lisp).unwrap().permissions().mode() & 0o777;
+    let lisp_mode = std::fs::metadata(&extracted_lisp)
+        .unwrap()
+        .permissions()
+        .mode()
+        & 0o777;
     assert_eq!(
         lisp_mode, 0o644,
         "unpacked data file must be 0644, got {lisp_mode:o}"
@@ -376,7 +388,9 @@ fn test_staging_and_archive_sealing_permissions_under_strict_umask() {
 async fn test_deploy_directory_and_file_materialization_under_strict_umask() {
     let old_umask = unsafe { libc::umask(0o077) };
 
-    let db = wright::database::InstalledDb::open_in_memory().await.unwrap();
+    let db = wright::database::InstalledDb::open_in_memory()
+        .await
+        .unwrap();
     let root = tempfile::tempdir().unwrap();
     let ledger = tempfile::tempdir().unwrap();
 
@@ -386,7 +400,11 @@ async fn test_deploy_directory_and_file_materialization_under_strict_umask() {
     std::fs::create_dir_all(&preexisting_dir).unwrap();
     std::fs::set_permissions(&preexisting_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
     assert_eq!(
-        std::fs::metadata(&preexisting_dir).unwrap().permissions().mode() & 0o777,
+        std::fs::metadata(&preexisting_dir)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
         0o700
     );
 
@@ -429,8 +447,14 @@ echo '; lisp' > ${STAGING_DIR}/usr/share/mytool/lisp/init.el
         .await
         .unwrap();
 
-    let archive = wright::part::archive::create_part(&result.staging_dir, &manifest, parts_tmp.path(), None).unwrap();
-    assert!(archive.exists(), "sealed archive must exist at {}", archive.display());
+    let archive =
+        wright::part::archive::create_part(&result.staging_dir, &manifest, parts_tmp.path(), None)
+            .unwrap();
+    assert!(
+        archive.exists(),
+        "sealed archive must exist at {}",
+        archive.display()
+    );
 
     let session = wright::database::SessionContext {
         id: "perm-test-session".into(),
@@ -464,7 +488,8 @@ echo '; lisp' > ${STAGING_DIR}/usr/share/mytool/lisp/init.el
     ] {
         let mode = std::fs::metadata(dir).unwrap().permissions().mode() & 0o777;
         assert_eq!(
-            mode, 0o755,
+            mode,
+            0o755,
             "target directory '{}' must be 0755, got {mode:o}",
             dir.display()
         );
@@ -474,16 +499,26 @@ echo '; lisp' > ${STAGING_DIR}/usr/share/mytool/lisp/init.el
     let helper_file = mytool_ver.join("helper");
     let init_el_file = share_lisp.join("init.el");
 
-    let helper_mode = std::fs::metadata(&helper_file).unwrap().permissions().mode() & 0o777;
+    let helper_mode = std::fs::metadata(&helper_file)
+        .unwrap()
+        .permissions()
+        .mode()
+        & 0o777;
     assert_eq!(
-        helper_mode, 0o755,
+        helper_mode,
+        0o755,
         "executable file '{}' must be 0755, got {helper_mode:o}",
         helper_file.display()
     );
 
-    let init_el_mode = std::fs::metadata(&init_el_file).unwrap().permissions().mode() & 0o777;
+    let init_el_mode = std::fs::metadata(&init_el_file)
+        .unwrap()
+        .permissions()
+        .mode()
+        & 0o777;
     assert_eq!(
-        init_el_mode, 0o644,
+        init_el_mode,
+        0o644,
         "data file '{}' must be 0644, got {init_el_mode:o}",
         init_el_file.display()
     );

@@ -154,7 +154,10 @@ async fn check_parts_dir_closure(config: &GlobalConfig) -> Result<usize> {
         for line in &missing {
             // Indent each finding under the warning line; one bullet per
             // missing dep keeps the output scannable.
-            crate::util::progress::term_println(&format!("             - {}", line));
+            crate::util::progress::term_println(&format!(
+                "             - {}",
+                crate::util::term::sanitize_single_line(line)
+            ));
         }
     }
 
@@ -235,10 +238,16 @@ async fn check_plan_drift(db: &ReadOnlyDb, config: &GlobalConfig) -> Result<usiz
             drifted.len()
         );
         for (line, diff) in &drifted {
-            crate::util::progress::term_println(&format!("             - {}", line));
+            crate::util::progress::term_println(&format!(
+                "             - {}",
+                crate::util::term::sanitize_single_line(line)
+            ));
             if let Some(diff) = diff {
                 for diff_line in diff.lines() {
-                    crate::util::progress::term_println(&format!("               {}", diff_line));
+                    crate::util::progress::term_println(&format!(
+                        "               {}",
+                        crate::util::term::sanitize_single_line(diff_line)
+                    ));
                 }
             }
         }

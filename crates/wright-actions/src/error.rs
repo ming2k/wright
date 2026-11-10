@@ -1,3 +1,36 @@
+pub use wright_model::diagnostic::Diagnostic;
+
+/// A structured diagnostic plus its underlying source (if any).
+///
+/// The renderer consumes [`Diagnostic`] fields directly. It never parses
+/// `path:` / `expected:` / `(see log:)` conventions out of Display text.
+#[derive(Debug, thiserror::Error)]
+#[error("{diagnostic}")]
+pub struct DiagnosticError {
+    pub diagnostic: Diagnostic,
+    #[source]
+    pub source: Option<Box<dyn std::error::Error + Send + Sync>>,
+}
+
+impl DiagnosticError {
+    pub fn new(diagnostic: Diagnostic) -> Self {
+        Self {
+            diagnostic,
+            source: None,
+        }
+    }
+
+    pub fn with_source(
+        diagnostic: Diagnostic,
+        source: impl Into<Box<dyn std::error::Error + Send + Sync>>,
+    ) -> Self {
+        Self {
+            diagnostic,
+            source: Some(source.into()),
+        }
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum WrightError {
     #[error("parse error: {0}")]
@@ -8,6 +41,9 @@ pub enum WrightError {
 
     #[error("database error: {0}")]
     DatabaseError(String),
+
+    #[error("cancelled by user")]
+    Cancelled,
 
     #[error("forge error: {0}")]
     ForgeError(String),
@@ -23,9 +59,6 @@ pub enum WrightError {
 
     #[error("config error: {0}")]
     ConfigError(String),
-
-    #[error("access denied: {0}. (hint: try running with sudo)")]
-    AccessDenied(String),
 
     #[error("lock error: {0}")]
     LockError(String),
@@ -75,6 +108,9 @@ pub enum WrightError {
         source: Box<dyn std::error::Error + Send + Sync>,
     },
 
+    #[error("{0}")]
+    Diagnostic(#[source] Box<DiagnosticError>),
+
     #[error(transparent)]
     BatchFailures(#[from] BatchFailures),
 
@@ -109,13 +145,30 @@ impl WrightError {
             source: source.into(),
         }
     }
+
+    /// Build a structured diagnostic without an underlying source.
+    pub fn diagnostic(diagnostic: Diagnostic) -> Self {
+        Self::Diagnostic(Box::new(DiagnosticError::new(diagnostic)))
+    }
+
+    /// Build a structured diagnostic with an underlying source chain.
+    pub fn diagnostic_with_source(
+        diagnostic: Diagnostic,
+        source: impl Into<Box<dyn std::error::Error + Send + Sync>>,
+    ) -> Self {
+        Self::Diagnostic(Box::new(DiagnosticError::with_source(diagnostic, source)))
+    }
 }
 
 impl From<crate::isolation::IsolationError> for WrightError {
     fn from(error: crate::isolation::IsolationError) -> Self {
         match error {
-            crate::isolation::IsolationError::Cancelled => {
-                Self::ForgeError("cancelled by user".into())
+            crate::isolation::IsolationError::Cancelled => Self::Cancelled,
+            crate::isolation::IsolationError::Diagnostic(diagnostic) => {
+                Self::diagnostic(*diagnostic)
+            }
+            crate::isolation::IsolationError::Io { operation, source } => {
+                Self::context(operation, source)
             }
             error => Self::IsolationError(error.to_string()),
         }
@@ -125,8 +178,9 @@ impl From<crate::isolation::IsolationError> for WrightError {
 impl From<wright_scheduler::SchedulerError> for WrightError {
     fn from(error: wright_scheduler::SchedulerError) -> Self {
         match error {
-            wright_scheduler::SchedulerError::Cancelled => {
-                Self::ForgeError("cancelled by user".into())
+            wright_scheduler::SchedulerError::Cancelled => Self::Cancelled,
+            wright_scheduler::SchedulerError::Io { path, source } => {
+                Self::context(format!("I/O error at {}", path.display()), source)
             }
             error => Self::ForgeError(error.to_string()),
         }
@@ -173,11 +227,32 @@ impl TaskFailure {
         format!("task '{}' {}", self.task, outcome)
     }
 
-    /// Flatten into the single-failure error, preserving the exact Display
-    /// text produced before batch settlement existed while keeping the
-    /// error chain structured for the terminal report.
+    /// Settle one failure. A typed diagnostic keeps its own headline
+    /// (package/phase) and gains the task identity as a note; generic errors
+    /// retain the `task 'x' failed` context wrapper.
     fn into_legacy_error(self) -> WrightError {
-        WrightError::context(self.headline(), self.error)
+        let TaskFailure {
+            task,
+            panicked,
+            error,
+        } = self;
+        if let WrightError::Diagnostic(diagnostic_error) = error {
+            let DiagnosticError {
+                mut diagnostic,
+                source,
+            } = *diagnostic_error;
+            let outcome = if panicked { "panicked" } else { "failed" };
+            diagnostic
+                .notes
+                .insert(0, format!("task '{task}' {outcome}"));
+            match source {
+                Some(source) => WrightError::diagnostic_with_source(diagnostic, source),
+                None => WrightError::diagnostic(diagnostic),
+            }
+        } else {
+            let outcome = if panicked { "panicked" } else { "failed" };
+            WrightError::context(format!("task '{task}' {outcome}"), error)
+        }
     }
 }
 
@@ -198,10 +273,10 @@ pub struct BatchFailures {
 }
 
 impl BatchFailures {
-    /// Settle a finished batch: no failures → `Ok(())`; exactly one → the
-    /// legacy flattened error so the terminal report stays byte-identical
-    /// to pre-settlement output; more → the aggregated [`BatchFailures`]
-    /// error.
+    /// Settle a finished batch: no failures → `Ok(())`; exactly one → that
+    /// failure promoted into the single-failure report, preserving its typed
+    /// package/phase headline and log tail; more → the aggregated
+    /// [`BatchFailures`] error.
     pub fn settle(
         batch_num: usize,
         total_batches: usize,
@@ -291,6 +366,74 @@ mod tests {
         assert_eq!(
             err.to_string(),
             "task 'bison' panicked: forge error: task panicked"
+        );
+    }
+
+    #[test]
+    fn diagnostic_preserves_source_chain() {
+        #[derive(Debug, thiserror::Error)]
+        #[error("root cause")]
+        struct Root;
+
+        let error =
+            WrightError::diagnostic_with_source(Diagnostic::new("headline").note("detail"), Root);
+        let diagnostic_source = error.source().expect("diagnostic error source");
+        assert_eq!(diagnostic_source.to_string(), "headline");
+        assert_eq!(
+            diagnostic_source
+                .source()
+                .expect("underlying source")
+                .to_string(),
+            "root cause"
+        );
+    }
+
+    #[test]
+    fn typed_panic_keeps_the_panicked_task_identity() {
+        let err = BatchFailures::settle(
+            1,
+            1,
+            vec![TaskFailure::panicked(
+                "bison",
+                WrightError::diagnostic(Diagnostic::new("stage 'compile' panicked")),
+            )],
+        )
+        .unwrap_err();
+        let WrightError::Diagnostic(diagnostic) = err else {
+            panic!("expected typed diagnostic, got {err:?}");
+        };
+        assert!(
+            diagnostic
+                .diagnostic
+                .notes
+                .iter()
+                .any(|note| note == "task 'bison' panicked"),
+            "{:?}",
+            diagnostic.diagnostic.notes
+        );
+    }
+
+    #[test]
+    fn typed_single_failure_promotes_package_headline() {
+        let error = BatchFailures::settle(
+            1,
+            1,
+            vec![TaskFailure::failed(
+                "zlib",
+                WrightError::diagnostic(
+                    Diagnostic::new("failed to build package `zlib` in phase `compile`")
+                        .note("stage 'compile' failed with exit code 1"),
+                ),
+            )],
+        )
+        .unwrap_err();
+        assert!(error.to_string().starts_with("failed to build package"));
+        let lines =
+            crate::util::diagnostic::format_failure_report(&error, std::path::Path::new("/log"));
+        assert!(lines[0].contains("failed to build package"), "{lines:?}");
+        assert!(
+            lines.iter().any(|line| line.contains("task 'zlib' failed")),
+            "{lines:?}"
         );
     }
 

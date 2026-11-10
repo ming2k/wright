@@ -38,6 +38,9 @@ pub struct InstallRequest<'a> {
     /// Resolve and print the execution plan, then return without forging,
     /// sealing, or deploying anything.
     pub dry_run: bool,
+    /// Skip the interactive transaction confirmation. Scripted and
+    /// non-interactive invocations skip it automatically.
+    pub assume_yes: bool,
     /// Pre-resolved build set preserving triggers and reasons.
     pub resolved_build_set: Option<crate::resolve::ResolvedBuildSet>,
     /// Inhibit reverse-dependency rebuilds when the updated package's physical

@@ -2,7 +2,7 @@ use reqwest::blocking::Client;
 use std::io::{Read, Write};
 use std::path::Path;
 
-use crate::error::{Result, WrightError};
+use crate::error::{Diagnostic, Result, WrightError};
 use crate::util::progress;
 use wright_part::compression as compress;
 
@@ -17,48 +17,90 @@ const MAX_RETRIES: u32 = 3;
 /// transient network errors.
 pub fn download_file(url: &str, dest: &Path, timeout: u64, scope: &str) -> Result<()> {
     let label = progress::source_label(url);
+    // Announce the fetch before any network or filesystem operation so a
+    // failed attempt still produces the Cargo-style `Fetching` history line.
+    let span = crate::cli_span!("Fetching", "{} ({})", label, scope);
+
+    // Ensure the parent directory exists before either a local copy/archive
+    // or an HTTP download writes into the source cache.
+    if let Some(parent) = dest.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| {
+            WrightError::diagnostic_with_source(
+                fetch_diagnostic(&label)
+                    .note("could not create the source cache directory")
+                    .help("check cache-directory permissions"),
+                error,
+            )
+        })?;
+    }
 
     if url.starts_with("file://") {
         let path_str = url.trim_start_matches("file://");
         let src_path = Path::new(path_str);
 
         if !src_path.exists() {
-            return Err(WrightError::NetworkError(format!(
-                "local path not found: {}",
-                path_str
-            )));
+            return Err(WrightError::diagnostic(
+                fetch_diagnostic(&label)
+                    .location(src_path)
+                    .note("the local source path does not exist")
+                    .help("fix the source path in plan.toml"),
+            ));
         }
 
-        let _span = crate::cli_span!("Fetching", "{} ({})", label, scope);
         if src_path.is_dir() {
-            compress::create_tar_zst(src_path, dest)?;
+            compress::create_tar_zst(src_path, dest).map_err(|error| {
+                WrightError::diagnostic_with_source(
+                    fetch_diagnostic(&label)
+                        .location(src_path)
+                        .note("could not archive the local source directory"),
+                    error,
+                )
+            })?;
         } else {
-            std::fs::copy(src_path, dest).map_err(WrightError::IoError)?;
+            std::fs::copy(src_path, dest).map_err(|error| {
+                WrightError::diagnostic_with_source(
+                    fetch_diagnostic(&label)
+                        .location(src_path)
+                        .note("could not copy the local source into the cache"),
+                    error,
+                )
+            })?;
         }
         return Ok(());
     }
 
-    // Ensure the parent directory exists
-    if let Some(parent) = dest.parent() {
-        std::fs::create_dir_all(parent).map_err(WrightError::IoError)?;
-    }
-
     let client = Client::builder()
-        .user_agent("wright/0.1.0 (Linux; x86_64)")
+        .user_agent(format!(
+            "wright/{} (Linux; {})",
+            env!("CARGO_PKG_VERSION"),
+            std::env::consts::ARCH
+        ))
         .connect_timeout(std::time::Duration::from_secs(timeout))
         .timeout(std::time::Duration::from_secs(timeout))
         .build()
-        .map_err(|e| WrightError::context("failed to create client", e))?;
+        .map_err(|error| {
+            WrightError::diagnostic_with_source(
+                fetch_diagnostic(&label)
+                    .note("could not create the HTTP client")
+                    .help("check the TLS/network configuration"),
+                error,
+            )
+        })?;
 
     let mut last_err: Option<WrightError> = None;
     for attempt in 1..=MAX_RETRIES {
-        match try_download_http(&client, url, dest, &label, scope) {
+        match try_download_http(&client, url, dest, &span) {
             Ok(()) => return Ok(()),
             // Fatal errors (e.g. HTTP 404) won't change on retry — fail now.
             Err(Attempt::Fatal(e)) => return Err(e),
             Err(Attempt::Transient(e)) => {
                 if attempt < MAX_RETRIES {
-                    tracing::warn!("{} ({}/{}); retrying…", e, attempt, MAX_RETRIES);
+                    tracing::warn!(
+                        "{} ({}/{}); retrying…",
+                        crate::util::diagnostic::flatten_error_causes(&e),
+                        attempt,
+                        MAX_RETRIES
+                    );
                 }
                 last_err = Some(e);
             }
@@ -79,26 +121,33 @@ fn try_download_http(
     client: &Client,
     url: &str,
     dest: &Path,
-    label: &str,
-    scope: &str,
+    span: &tracing::Span,
 ) -> std::result::Result<(), Attempt> {
-    let mut response = client.get(url).send().map_err(|e| {
+    let label = progress::source_label(url);
+    let mut response = client.get(url).send().map_err(|error| {
         // A failed send is a connection-level problem: usually transient.
-        Attempt::Transient(WrightError::context(format!("cannot reach {}", url), e))
+        Attempt::Transient(WrightError::diagnostic_with_source(
+            fetch_diagnostic(&label).note(format!("cannot reach {url}")),
+            error,
+        ))
     })?;
 
     let status = response.status();
     if !status.is_success() {
-        let msg = WrightError::NetworkError(format!("HTTP {} for {}", status, url));
+        let message = WrightError::diagnostic(
+            fetch_diagnostic(&label)
+                .note(format!("HTTP {status} for {url}"))
+                .help("check that the source URL exists and is reachable"),
+        );
         // Retry only on server errors and rate-limiting; 4xx is permanent.
         return Err(
             if status.is_server_error()
                 || status == reqwest::StatusCode::REQUEST_TIMEOUT
                 || status == reqwest::StatusCode::TOO_MANY_REQUESTS
             {
-                Attempt::Transient(msg)
+                Attempt::Transient(message)
             } else {
-                Attempt::Fatal(msg)
+                Attempt::Fatal(message)
             },
         );
     }
@@ -106,39 +155,48 @@ fn try_download_http(
     // Reject HTML responses — this usually means the server returned a
     // redirect/mirror-selection page instead of the actual file (common
     // with SourceForge prdownloads URLs).  This won't change on retry.
-    if let Some(ct) = response.headers().get(reqwest::header::CONTENT_TYPE)
-        && let Ok(ct_str) = ct.to_str()
-        && ct_str.contains("text/html")
+    if let Some(content_type) = response.headers().get(reqwest::header::CONTENT_TYPE)
+        && let Ok(content_type) = content_type.to_str()
+        && content_type.contains("text/html")
     {
-        return Err(Attempt::Fatal(WrightError::NetworkError(format!(
-            "{} returned an HTML page, not a file (likely a redirect; use a direct URL)",
-            url
-        ))));
+        return Err(Attempt::Fatal(WrightError::diagnostic(
+            fetch_diagnostic(&label)
+                .note(format!("{url} returned an HTML page, not a file"))
+                .help("use a direct download URL, not a mirror-selection page"),
+        )));
     }
 
     let total_size = response.content_length().unwrap_or(0);
-    let span = crate::cli_span!("Fetching", "{} ({})", label, scope);
-    progress::record_bytes(&span, 0, total_size);
+    progress::record_bytes(span, 0, total_size);
 
     // Write to a temporary file in the same directory, then rename on success.
     // Local filesystem failures are fatal — a retry of the network won't help.
     let dest_dir = dest.parent().unwrap_or(Path::new("."));
-    let tmp_file = tempfile::NamedTempFile::new_in(dest_dir)
-        .map_err(|e| Attempt::Fatal(WrightError::IoError(e)))?;
-    let mut file = tmp_file
-        .as_file()
-        .try_clone()
-        .map_err(|e| Attempt::Fatal(WrightError::IoError(e)))?;
+    let tmp_file = tempfile::NamedTempFile::new_in(dest_dir).map_err(|error| {
+        Attempt::Fatal(WrightError::diagnostic_with_source(
+            fetch_diagnostic(&label)
+                .note("could not create a temporary file in the cache directory")
+                .help("check cache-directory permissions"),
+            error,
+        ))
+    })?;
+    let mut file = tmp_file.as_file().try_clone().map_err(|error| {
+        Attempt::Fatal(WrightError::diagnostic_with_source(
+            fetch_diagnostic(&label).note("could not open the temporary download file"),
+            error,
+        ))
+    })?;
 
     let mut downloaded: u64 = 0;
     let mut buffer = [0; 8192];
 
     loop {
         // A read failure mid-stream is a dropped connection: transient.
-        let n = response.read(&mut buffer).map_err(|e| {
-            Attempt::Transient(WrightError::context(
-                format!("connection interrupted while fetching {}", url),
-                e,
+        let n = response.read(&mut buffer).map_err(|error| {
+            Attempt::Transient(WrightError::diagnostic_with_source(
+                fetch_diagnostic(&label)
+                    .note(format!("connection interrupted while fetching {url}")),
+                error,
             ))
         })?;
 
@@ -146,17 +204,29 @@ fn try_download_http(
             break;
         }
 
-        file.write_all(&buffer[..n])
-            .map_err(|e| Attempt::Fatal(WrightError::IoError(e)))?;
+        file.write_all(&buffer[..n]).map_err(|error| {
+            Attempt::Fatal(WrightError::diagnostic_with_source(
+                fetch_diagnostic(&label).note("could not write the downloaded file to the cache"),
+                error,
+            ))
+        })?;
 
         downloaded += n as u64;
-        progress::record_bytes(&span, downloaded, total_size);
+        progress::record_bytes(span, downloaded, total_size);
     }
 
     // Atomically move the completed download into place
-    tmp_file
-        .persist(dest)
-        .map_err(|e| Attempt::Fatal(WrightError::IoError(e.error)))?;
+    tmp_file.persist(dest).map_err(|error| {
+        Attempt::Fatal(WrightError::diagnostic_with_source(
+            fetch_diagnostic(&label).note("could not move the downloaded file into place"),
+            error.error,
+        ))
+    })?;
 
     Ok(())
+}
+
+fn fetch_diagnostic(label: &str) -> Diagnostic {
+    Diagnostic::new(format!("failed to fetch `{label}`"))
+        .help("check the source URL, network connectivity, and cache-directory permissions")
 }

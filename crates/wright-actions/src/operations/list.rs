@@ -70,9 +70,9 @@ pub async fn execute_list(
     if parts.is_empty() {
         if filter.is_none() {
             if plan_only {
-                crate::outln!("no plans deployed");
+                crate::cli_output!("no plans deployed");
             } else {
-                crate::outln!("no parts deployed");
+                crate::cli_output!("no parts deployed");
             }
         }
         return Ok(());

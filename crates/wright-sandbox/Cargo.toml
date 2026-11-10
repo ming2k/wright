@@ -1,5 +1,7 @@
 [package]
 name = "wright-sandbox"
+publish = false
+rust-version.workspace = true
 version.workspace = true
 edition.workspace = true
 license.workspace = true

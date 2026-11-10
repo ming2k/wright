@@ -457,9 +457,13 @@ pub fn extract_zip(part_path: &Path, dest_dir: &Path) -> Result<()> {
         let raw_path = match entry.enclosed_name() {
             Some(p) => p.to_owned(),
             None => {
+                let entry_name = entry
+                    .name()
+                    .map(|name| name.into_owned())
+                    .unwrap_or_else(|_| "<invalid>".to_string());
                 warn!(
                     event = "compress.unsafe_zip_entry_skipped",
-                    entry_name = entry.name(),
+                    entry_name = %entry_name,
                     "Skipping unsafe zip entry"
                 );
                 continue;
@@ -747,5 +751,44 @@ mod tests {
 
         let result = extract_tar_lz(archive.path(), dest.path());
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_extract_zip_writes_files_and_skips_unsafe_entries() {
+        use zip::write::SimpleFileOptions;
+
+        let dir = tempfile::tempdir().unwrap();
+        let archive_path = dir.path().join("archive.zip");
+        {
+            let file = std::fs::File::create(&archive_path).unwrap();
+            let mut writer = zip::ZipWriter::new(file);
+            writer
+                .add_directory("usr/", SimpleFileOptions::default())
+                .unwrap();
+            writer
+                .start_file(
+                    "usr/bin/tool",
+                    SimpleFileOptions::default()
+                        .compression_method(zip::CompressionMethod::Deflated),
+                )
+                .unwrap();
+            writer.write_all(b"#!/bin/sh\n").unwrap();
+            writer
+                .start_file("../escaped.txt", SimpleFileOptions::default())
+                .unwrap();
+            writer.write_all(b"must not escape").unwrap();
+            writer.finish().unwrap();
+        }
+
+        let dest = dir.path().join("out");
+        std::fs::create_dir_all(&dest).unwrap();
+        extract_zip(&archive_path, &dest).unwrap();
+
+        assert_eq!(
+            std::fs::read_to_string(dest.join("usr/bin/tool")).unwrap(),
+            "#!/bin/sh\n"
+        );
+        assert!(!dir.path().join("escaped.txt").exists());
+        assert!(!dest.join("../escaped.txt").exists());
     }
 }

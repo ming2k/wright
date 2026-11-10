@@ -182,10 +182,10 @@ runtime_deps = ["batch-slow"]
         first_notice < settlement,
         "immediate notice must precede the terminal report; stderr: {stderr}"
     );
-    // The stage-log pointer stays on the same line as its cause.
+    // The typed diagnostic keeps the stage-log pointer as a structured row.
     assert!(
-        stderr.contains("failed with exit code 3 (see log:"),
-        "see-log path must not be split off its cause; stderr: {stderr}"
+        stderr.contains("failed with exit code 3") && stderr.contains("   = log:  "),
+        "stage failure must expose its log pointer; stderr: {stderr}"
     );
 
     // The failed batch is rolled back and the next batch never starts.
@@ -277,7 +277,7 @@ fn multiple_batch_failures_are_reported_together() {
         "expected the aggregated settlement headline; stderr: {stderr}"
     );
     assert!(
-        stderr.contains("Caused by:"),
+        stderr.contains("   = task 'agg-fail-a' failed"),
         "expected the cause list; stderr: {stderr}"
     );
     for task in ["agg-fail-a", "agg-fail-b"] {
@@ -286,4 +286,12 @@ fn multiple_batch_failures_are_reported_together() {
             "aggregated report must list {task}; stderr: {stderr}"
         );
     }
+    assert!(
+        stderr.contains("failed with exit code 3") && stderr.contains("failed with exit code 5"),
+        "aggregated report must retain each task's stage failure; stderr: {stderr}"
+    );
+    assert!(
+        stderr.matches("   = log:  ").count() >= 2,
+        "aggregated report must retain each task's log pointer; stderr: {stderr}"
+    );
 }

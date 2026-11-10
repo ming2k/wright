@@ -124,13 +124,13 @@ impl ActionScheduler {
         }
 
         if self.scheduler_cfg.dry_run {
-            crate::outln!(
+            crate::cli_output!(
                 "[dry-run] Planned action graph contains {} action(s):",
                 graph.len()
             );
             for id in graph.topological_sort()? {
                 if let Some(node) = graph.get(&id) {
-                    crate::outln!("  [{}] {} ({})", node.kind.verb(), id, node.package_name);
+                    crate::cli_output!("  [{}] {} ({})", node.kind.verb(), id, node.package_name);
                 }
             }
             return Ok(());
@@ -147,7 +147,7 @@ impl ActionScheduler {
             // Check for cancellation signal (Ctrl-C / SIGTERM)
             if *cancel_rx.borrow() {
                 in_flight.abort_all();
-                return Err(WrightError::ForgeError("cancelled by user".into()));
+                return Err(WrightError::Cancelled);
             }
 
             // Find all pending actions whose prerequisites have succeeded

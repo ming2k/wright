@@ -61,6 +61,16 @@ pub struct Cli {
     /// Reduce log output (show warnings/errors only)
     #[arg(long, global = true, help_heading = "Global Options")]
     pub quiet: bool,
+
+    /// Control ANSI colour: auto (TTY + NO_COLOR), always, or never
+    #[arg(
+        long,
+        global = true,
+        value_enum,
+        default_value = "auto",
+        help_heading = "Global Options"
+    )]
+    pub color: common::ColorModeArg,
 }
 
 #[derive(Subcommand)]
@@ -326,7 +336,18 @@ pub async fn dispatch(cli: Cli, config: &GlobalConfig) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::{Cli, Commands, MaintenanceCommands, SystemCommands};
+    use crate::cli::common::ColorModeArg;
     use clap::Parser;
+
+    #[test]
+    fn color_mode_parses_as_global_option() {
+        let cli = Cli::try_parse_from(["wright", "list", "--color", "never"]).unwrap();
+        assert_eq!(cli.color, ColorModeArg::Never);
+        let cli = Cli::try_parse_from(["wright", "--color=always", "list"]).unwrap();
+        assert_eq!(cli.color, ColorModeArg::Always);
+        let cli = Cli::try_parse_from(["wright", "list"]).unwrap();
+        assert_eq!(cli.color, ColorModeArg::Auto);
+    }
 
     #[test]
     fn clean_command_parses_arguments() {
@@ -503,6 +524,16 @@ mod tests {
         };
         assert!(args.fresh);
         assert!(!args.force);
+    }
+
+    #[test]
+    fn install_accepts_yes() {
+        let cli = Cli::try_parse_from(["wright", "install", "zlib", "--yes"]).unwrap();
+
+        let Commands::System(SystemCommands::Install(args)) = cli.command else {
+            panic!("expected install command");
+        };
+        assert!(args.yes);
     }
 
     #[test]

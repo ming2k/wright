@@ -131,7 +131,10 @@ where
 {
     for line in lines {
         // 13 spaces lines up with the 12-col verb column + 1 pivot space.
-        crate::util::progress::term_println(&format!("             - {}", line.as_ref()));
+        crate::util::progress::term_println(&format!(
+            "             - {}",
+            crate::util::term::sanitize_single_line(line.as_ref())
+        ));
     }
 }
 
@@ -154,7 +157,7 @@ async fn integrity_check(db: &ReadOnlyDb) -> Result<(usize, Vec<CheckIssue>)> {
             );
         }
         Err(e) => {
-            crate::cli_error!("integrity check failed: {}", e);
+            crate::cli_warn!("integrity check failed: {}", e);
             issues += 1;
             found.push(CheckIssue::CheckError {
                 message: format!("integrity check failed: {}", e),
@@ -175,7 +178,7 @@ async fn integrity_check(db: &ReadOnlyDb) -> Result<(usize, Vec<CheckIssue>)> {
             );
         }
         Err(e) => {
-            crate::cli_error!("shadow check failed: {}", e);
+            crate::cli_warn!("shadow check failed: {}", e);
             issues += 1;
             found.push(CheckIssue::CheckError {
                 message: format!("shadow check failed: {}", e),
@@ -215,7 +218,7 @@ pub(super) async fn metadata_leak_check(
             );
         }
         Err(e) => {
-            crate::cli_error!("metadata isolation check failed: {}", e);
+            crate::cli_warn!("metadata isolation check failed: {}", e);
             issues += 1;
             found.push(CheckIssue::CheckError {
                 message: format!("metadata isolation check failed: {}", e),

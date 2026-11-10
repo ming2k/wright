@@ -123,13 +123,13 @@ pub async fn execute_build(
                 crate::operations::cache_purge::summary(&purge)
             );
         }
-        crate::outln!(
+        crate::cli_output!(
             "[dry-run] build {} package(s) across {} batch(es):",
             plan.build_set().len(),
             plan.batches().len()
         );
         for (idx, batch) in plan.batches().iter().enumerate() {
-            crate::outln!("  batch {}: {}", idx + 1, batch.join(", "));
+            crate::cli_output!("  batch {}: {}", idx + 1, batch.join(", "));
         }
         return Ok(());
     }

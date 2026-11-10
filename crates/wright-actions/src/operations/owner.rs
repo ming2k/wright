@@ -1,11 +1,11 @@
 use std::path::{Path, PathBuf};
 
-use crate::error::{Result, WrightError};
+use crate::error::{Diagnostic, Result, WrightError};
 use wright_registry::database::ReadOnlyDb;
 
 pub async fn execute_owner(db: &ReadOnlyDb, paths: &[PathBuf], json: bool) -> Result<()> {
     let multi = paths.len() > 1;
-    let mut any_missing = false;
+    let mut missing = Vec::new();
     let mut results: Vec<serde_json::Value> = Vec::new();
 
     for input in paths {
@@ -18,10 +18,7 @@ pub async fn execute_owner(db: &ReadOnlyDb, paths: &[PathBuf], json: bool) -> Re
             .map_err(|e| WrightError::context(format!("failed to query owner of {}", lookup), e))?;
 
         if owners.is_empty() {
-            any_missing = true;
-            if !json {
-                tracing::error!("'{}' is not owned by any deployed part", lookup);
-            }
+            missing.push(lookup.to_string());
         }
 
         if json {
@@ -41,10 +38,14 @@ pub async fn execute_owner(db: &ReadOnlyDb, paths: &[PathBuf], json: bool) -> Re
         super::print_json(&results)?;
     }
 
-    if any_missing {
-        return Err(WrightError::ForgeError(
-            "one or more paths are not owned by any deployed part".into(),
-        ));
+    if !missing.is_empty() {
+        let mut diagnostic =
+            Diagnostic::new("one or more paths are not owned by any deployed part")
+                .help("check the path spelling or inspect `wright list --files`");
+        if !json {
+            diagnostic = diagnostic.notes(missing);
+        }
+        return Err(WrightError::diagnostic(diagnostic));
     }
     Ok(())
 }

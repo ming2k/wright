@@ -25,7 +25,7 @@ pub async fn execute_history(db: &ReadOnlyDb, target: Option<&str>, json: bool) 
     }
 
     if records.is_empty() {
-        crate::outln!("no history records found");
+        crate::cli_output!("no history records found");
     } else {
         for r in &records {
             let version = match (&r.old_version, &r.new_version) {

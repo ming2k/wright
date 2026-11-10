@@ -243,7 +243,7 @@ impl Charge {
 ///
 /// The child's stdout/stderr are piped and forwarded line-by-line into the
 /// structured log instead of the terminal, so git's raw "Cloning into …" /
-/// "registered for path …" chatter never tears the live spinner row. When
+/// "registered for path …" chatter never tears the live aggregate row. When
 /// the command fails, the stderr tail rides along in the error message so
 /// the cause stays visible without a log-file dive.
 fn run_git_submodule_update(dest: &Path, scope: &str, timeout_secs: u64) -> Result<()> {

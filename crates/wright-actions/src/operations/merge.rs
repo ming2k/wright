@@ -211,10 +211,10 @@ pub async fn execute_merge(
     }
 
     if dry_run {
-        crate::outln!("[dry-run] merge -> {}", root_dir.display());
-        crate::outln!("[dry-run] would deploy {} archive(s):", paths.len());
+        crate::cli_output!("[dry-run] merge -> {}", root_dir.display());
+        crate::cli_output!("[dry-run] would deploy {} archive(s):", paths.len());
         for p in &paths {
-            crate::outln!("  {}", p.display());
+            crate::cli_output!("  {}", p.display());
         }
         return Ok(());
     }

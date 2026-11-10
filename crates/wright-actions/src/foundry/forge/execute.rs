@@ -1,7 +1,7 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use tracing::{debug, info, warn};
 
-use crate::error::{Result, WrightError};
+use crate::error::{Diagnostic, Result, WrightError};
 use crate::foundry::executor::{self, ExecutorOptions};
 use crate::foundry::logging;
 use wright_plan::manifest::PipelineStage;
@@ -247,10 +247,13 @@ impl<'a> Forge<'a> {
         crate::util::fs::relax_file_permissions(&log_path, crate::util::fs::FILE_PUBLIC_MODE);
 
         if exit_code != 0 {
-            return Err(WrightError::ForgeError(format!(
-                "stage '{stage_name}' failed with exit code {exit_code} (see log: {})",
-                log_path.display()
-            )));
+            return Err(stage_failure(
+                &self.manifest.metadata.name,
+                self.manifest.metadata.version.as_deref(),
+                stage_name,
+                exit_code,
+                &log_path,
+            ));
         }
 
         Ok(())
@@ -379,14 +382,39 @@ impl<'a> Forge<'a> {
         crate::util::fs::relax_file_permissions(&log_path, crate::util::fs::FILE_PUBLIC_MODE);
 
         if exit_code != 0 {
-            return Err(WrightError::ForgeError(format!(
-                "stage '{stage_name}' failed with exit code {exit_code} (see log: {})",
-                log_path.display()
-            )));
+            return Err(stage_failure(
+                &self.manifest.metadata.name,
+                self.manifest.metadata.version.as_deref(),
+                stage_name,
+                exit_code,
+                &log_path,
+            ));
         }
 
         Ok(())
     }
+}
+
+fn stage_failure(
+    package: &str,
+    version: Option<&str>,
+    stage_name: &str,
+    exit_code: i32,
+    log_path: &Path,
+) -> WrightError {
+    let version = version
+        .map(|version| format!(" v{version}"))
+        .unwrap_or_default();
+    WrightError::diagnostic(
+        Diagnostic::new(format!(
+            "failed to build package `{package}{version}` in phase `{stage_name}`"
+        ))
+        .note(format!(
+            "stage '{stage_name}' failed with exit code {exit_code}"
+        ))
+        .log(log_path)
+        .help("rerun with `-v`; see the daily log for the full trace."),
+    )
 }
 
 fn jitter_ms(max_ms: u64) -> u64 {

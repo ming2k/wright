@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 
+use wright_model::diagnostic::Diagnostic;
 use wright_model::isolation::IsolationLevel;
 
 /// Errors produced by the process-isolation boundary.
@@ -37,6 +38,10 @@ pub enum IsolationError {
 
     #[error("isolation setup failed: {0}")]
     Setup(String),
+
+    /// Structured failure crossing the helper/application boundary.
+    #[error("{0}")]
+    Diagnostic(Box<Diagnostic>),
 }
 
 impl IsolationError {

@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
-use wright_part::archive::{is_archive_metadata, PartInfo};
+use wright_part::archive::{PartInfo, is_archive_metadata};
 use wright_registry::database::{FileEntry, FileType};
 
 pub(super) fn collect_file_entries(
@@ -65,9 +65,7 @@ pub(super) fn collect_file_entries(
             FileType::Directory => {
                 Some(wright_part::compression::canonicalize_dir_mode(mode) as i64)
             }
-            FileType::File => {
-                Some(wright_part::compression::canonicalize_file_mode(mode) as i64)
-            }
+            FileType::File => Some(wright_part::compression::canonicalize_file_mode(mode) as i64),
             FileType::Symlink => Some(mode as i64),
         };
 
@@ -151,11 +149,9 @@ pub(super) async fn copy_entries_to_root(
             Some(m) => wright_part::compression::canonicalize_dir_mode(m as u32),
             None => 0o755,
         };
-        let _ = tokio::fs::set_permissions(
-            &dest_path,
-            std::fs::Permissions::from_mode(target_mode),
-        )
-        .await;
+        let _ =
+            tokio::fs::set_permissions(&dest_path, std::fs::Permissions::from_mode(target_mode))
+                .await;
     }
 
     // --- Phase 2: install files and symlinks ---
@@ -239,8 +235,7 @@ pub(super) async fn copy_entries_to_root(
                     WrightError::context(format!("failed to write {}", side_path.display()), e)
                 })?;
                 if let Some(mode) = entry.file_mode {
-                    let sanitized =
-                        wright_part::compression::canonicalize_file_mode(mode as u32);
+                    let sanitized = wright_part::compression::canonicalize_file_mode(mode as u32);
                     let _ = tokio::fs::set_permissions(
                         &side_path,
                         std::fs::Permissions::from_mode(sanitized),
@@ -271,8 +266,7 @@ pub(super) async fn copy_entries_to_root(
                     )
                 })?;
                 if let Some(mode) = entry.file_mode {
-                    let sanitized =
-                        wright_part::compression::canonicalize_file_mode(mode as u32);
+                    let sanitized = wright_part::compression::canonicalize_file_mode(mode as u32);
                     let _ = tokio::fs::set_permissions(
                         &dest_path,
                         std::fs::Permissions::from_mode(sanitized),
@@ -302,8 +296,7 @@ pub(super) async fn copy_entries_to_root(
                     )
                 })?;
                 if let Some(mode) = entry.file_mode {
-                    let sanitized =
-                        wright_part::compression::canonicalize_file_mode(mode as u32);
+                    let sanitized = wright_part::compression::canonicalize_file_mode(mode as u32);
                     let _ = tokio::fs::set_permissions(
                         &dest_path,
                         std::fs::Permissions::from_mode(sanitized),
@@ -322,7 +315,7 @@ pub(super) async fn copy_entries_to_root(
 mod tests {
     use super::*;
     use tempfile::tempdir;
-    use wright_part::archive::{PartInfo, PlanMetadata, ARCHIVE_METADATA_FILES};
+    use wright_part::archive::{ARCHIVE_METADATA_FILES, PartInfo, PlanMetadata};
 
     fn dummy_partinfo() -> PartInfo {
         PartInfo {
@@ -357,7 +350,11 @@ mod tests {
 
         // 2. Populate payload sharing name with metadata in subdirectory
         std::fs::create_dir_all(extract.path().join("usr/share/doc")).unwrap();
-        std::fs::write(extract.path().join("usr/share/doc/.ABIINFO"), "nested abi docs").unwrap();
+        std::fs::write(
+            extract.path().join("usr/share/doc/.ABIINFO"),
+            "nested abi docs",
+        )
+        .unwrap();
 
         // 3. Populate ALL root archive protocol metadata files in extract dir
         for name in ARCHIVE_METADATA_FILES {
@@ -392,9 +389,11 @@ mod tests {
 
         // Verify: Real payload is preserved
         assert!(entries.iter().any(|e| e.path == "/usr/bin/my-binary"));
-        assert!(entries
-            .iter()
-            .any(|e| e.path == "/etc/app.conf" && e.is_config));
+        assert!(
+            entries
+                .iter()
+                .any(|e| e.path == "/etc/app.conf" && e.is_config)
+        );
         assert!(
             entries.iter().any(|e| e.path == "/usr/share/doc/.ABIINFO"),
             "nested file /usr/share/doc/.ABIINFO must be preserved as payload"

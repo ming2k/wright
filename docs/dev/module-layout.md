@@ -74,7 +74,7 @@ Choose an owner by responsibility, not by which caller needs the code first.
 | Configuration | `wright-config` | `GlobalConfig`, path defaults, environment overlays |
 | Part formats and filesystem validation | `wright-part` | archives, compression, FHS, ELF, SONAME, ABI |
 | Plan source interpretation | `wright-plan` | parsing, discovery, variables, static linting |
-| Dependency-free domain values | `wright-model` | versions, pipeline stages, isolation policy |
+| Dependency-free domain values | `wright-model` | versions, pipeline stages, isolation policy, diagnostic reports |
 
 Apply these rules when adding or moving code:
 

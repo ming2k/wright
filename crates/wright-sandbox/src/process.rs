@@ -135,7 +135,7 @@ impl TimeoutWatchdog {
                 cancelled.recv_timeout(Duration::from_secs(timeout)),
                 Err(RecvTimeoutError::Timeout)
             ) {
-                tracing::error!(
+                tracing::warn!(
                     event = "isolation.timeout",
                     timeout_secs = timeout,
                     pid,

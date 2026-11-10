@@ -6,7 +6,7 @@ This document defines what must be true before a change merges and before a rele
 
 ## 1. Pull-Request Gates
 
-Every pull request into `main` clears four gates:
+Every pull request into `main` clears five gates:
 
 ```text
 ┌─────────────────────────────────────────────────────────────┐
@@ -21,13 +21,17 @@ Every pull request into `main` clears four gates:
 │ 3. Lint gate                                                │
 │    cargo clippy --all-targets -- -D warnings                │
 ├─────────────────────────────────────────────────────────────┤
-│ 4. Build and test gate                                      │
+│ 4. Supply-chain gate                                        │
+│    cargo deny check                                         │
+│    Advisories, licenses, wildcard bans, and registries      │
+├─────────────────────────────────────────────────────────────┤
+│ 5. Build and test gate                                      │
 │    cargo build --all-targets                                │
 │    cargo test                                               │
 └─────────────────────────────────────────────────────────────┘
 ```
 
-CI runs these as the `fmt`, `clippy`, and `test` jobs in
+CI runs these as the `fmt`, `clippy`, `supply chain`, and `test` jobs in
 [`.github/workflows/ci.yml`](../../../.github/workflows/ci.yml). The documentation test is part
 of the test target, so a link or frontmatter defect fails the same job as a code defect.
 
@@ -68,8 +72,9 @@ Before tagging a release:
    `wright --version` from a release build all state the same version. The changelog section
    describes the code being tagged, not the previous release.
 2. **Documentation gate.** `cargo test --test doc_governance`.
-3. **Format and lint.** `cargo fmt --all -- --check` and
-   `cargo clippy --all-targets -- -D warnings` are silent.
+3. **Format, lint, and supply chain.** `cargo fmt --all -- --check` and
+   `cargo clippy --all-targets -- -D warnings` are silent; `cargo deny check`
+   passes (duplicate-version findings are advisory).
 4. **Full test suite.** `cargo test` passes; isolation-dependent tests may skip themselves when
    `unshare` is unavailable, and the skip is not counted as a pass for the release sign-off.
 5. **ADR lineage.** Every `ADR-NNNN` citation resolves, and every file under `docs/adr/` is in

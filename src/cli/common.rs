@@ -1,6 +1,16 @@
 use clap::ValueEnum;
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq, ValueEnum)]
+pub enum ColorModeArg {
+    /// Colour only when stderr is a terminal and NO_COLOR is unset.
+    Auto,
+    /// Always emit ANSI colour, even when stderr is redirected.
+    Always,
+    /// Never emit ANSI colour.
+    Never,
+}
+
+#[derive(Copy, Clone, Debug, Eq, PartialEq, ValueEnum)]
 pub enum MatchPolicyArg {
     /// Include plans that are not currently installed.
     Missing,

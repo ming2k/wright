@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -15,7 +16,8 @@ use crate::resolve::{
 };
 use wright_cache::BuildCache;
 use wright_part::abi::{
-    AbiBreakReason, AbiCompatibility, PartAbi, diff_abi, extract_elf_abi, extract_part_abi,
+    AbiBreakReason, AbiCompatibility, PartAbi, diff_abi, extract_elf_abi,
+    extract_elf_imported_symbols, extract_part_abi, symbols_intersect,
 };
 use wright_part::folio;
 use wright_part::store::{LocalPartStore, ResolvedPartVersioned};
@@ -39,6 +41,7 @@ async fn snapshot_installed_plan_abi(
 
     let parts = db.get_parts_by_plan_id(plan.id).await?;
     let mut libraries = std::collections::BTreeMap::new();
+    let mut imported_symbols = std::collections::BTreeSet::new();
 
     for part in parts {
         let files = db.get_files(part.id).await?;
@@ -46,25 +49,28 @@ async fn snapshot_installed_plan_abi(
             if file.file_type != wright_registry::database::FileType::File {
                 continue;
             }
-            if !file.path.contains(".so") {
-                continue;
-            }
             let abs_path = root_dir.join(file.path.trim_start_matches('/'));
             if !abs_path.exists() {
                 continue;
             }
-            if let Ok(Some(elf_abi)) = extract_elf_abi(&abs_path) {
+            if file.path.contains(".so")
+                && let Ok(Some(elf_abi)) = extract_elf_abi(&abs_path)
+            {
                 libraries.insert(file.path.trim_start_matches('/').to_string(), elf_abi);
+            }
+            if let Ok(Some(imports)) = extract_elf_imported_symbols(&abs_path) {
+                imported_symbols.extend(imports);
             }
         }
     }
 
-    if libraries.is_empty() {
+    if libraries.is_empty() && imported_symbols.is_empty() {
         return Ok(None);
     }
 
     let mut part_abi = PartAbi {
         libraries,
+        imported_symbols,
         abi_hash: String::new(),
     };
     part_abi.recompute_overall_hash();
@@ -241,6 +247,7 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
         build_opts,
         run_hooks,
         dry_run,
+        assume_yes,
         resolved_build_set,
         inhibit_rebuild,
     } = request;
@@ -317,7 +324,7 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
 
     if build_set.is_empty() {
         if !quiet {
-            crate::outln!(
+            crate::cli_output!(
                 "{} already installed and up to date (use --force to reinstall)",
                 targets.join(", ")
             );
@@ -335,6 +342,64 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
 
     let total_packages = plan.build_set().len();
     let total_batches = plan.batches().len();
+
+    resolve_step.success();
+
+    // ── Transaction preview ─────────────────────────────────────────
+    // Show the resolved change set before the Cargo-style status flow. The
+    // prompt is interactive-only; `--yes` and non-TTY stdin skip it, so
+    // scripts never block.
+    let transaction_rows = if dry_run || !quiet {
+        build_transaction_rows(&plan, db_path).await
+    } else {
+        Vec::new()
+    };
+    if !quiet || dry_run {
+        let interactive =
+            !dry_run && std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
+        let prompt = interactive && !assume_yes;
+        for line in crate::util::panel::format_transaction_summary(
+            &transaction_rows,
+            None,
+            transaction_rows.len(),
+        ) {
+            crate::cli_output!("{line}");
+        }
+        if prompt {
+            crate::cli_output!("");
+            crate::util::progress::term_print(":: Proceed with installation? [Y/n] ");
+            let mut answer = String::new();
+            match std::io::stdin().read_line(&mut answer) {
+                Ok(0) => {
+                    crate::cli_output!("");
+                    crate::cli_output!("Transaction cancelled.");
+                    return Err(WrightError::ForgeError(
+                        "installation cancelled by user".into(),
+                    ));
+                }
+                Ok(_) => {
+                    if answer.trim().to_ascii_lowercase().starts_with('n') {
+                        crate::cli_output!("");
+                        crate::cli_output!("Transaction cancelled.");
+                        return Err(WrightError::ForgeError(
+                            "installation cancelled by user".into(),
+                        ));
+                    }
+                }
+                Err(error) => {
+                    crate::cli_output!("");
+                    return Err(WrightError::diagnostic_with_source(
+                        crate::error::Diagnostic::new(
+                            "failed to read the installation confirmation",
+                        )
+                        .help("run with `--yes` to skip the prompt"),
+                        error,
+                    ));
+                }
+            }
+        }
+    }
+
     // Pre-render every batch's task list once; we reuse it for the planning
     // summary (one line per batch when there are >1) and the per-batch
     // structured log entries.
@@ -403,8 +468,6 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
         }
     }
 
-    resolve_step.success();
-
     let action_graph = crate::action::ActionPlanner::plan(
         &plan,
         &crate::action::PlannerOptions {
@@ -422,20 +485,20 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
 
     if dry_run {
         // Preview only: the plan above is fully resolved, so report the exact
-        // batches and stop before any purge/forge/seal/deploy side effects.
+        // transaction and stop before any purge/forge/seal/deploy side effects.
         if no_cache {
             let keep = cache_purge::keep_entries(config, &plan)?;
             let purge = cache_purge::plan(config, db_path, &keep, &config.general.parts_dir)?;
             crate::cli_action!("Dry-run", "would purge {}", cache_purge::summary(&purge));
         }
-        crate::outln!("[dry-run] install -> {}", root_dir.display());
-        crate::outln!(
+        crate::cli_output!("[dry-run] install -> {}", root_dir.display());
+        crate::cli_output!(
             "[dry-run] would forge and deploy {} package(s) across {} batch(es):",
             total_packages,
             total_batches
         );
         for (idx, entries) in batch_entries.iter().enumerate() {
-            crate::outln!("  batch {}: {}", idx + 1, entries.join(", "));
+            crate::cli_output!("  batch {}: {}", idx + 1, entries.join(", "));
         }
         return Ok(());
     }
@@ -493,7 +556,7 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
             if *cancel_rx.borrow() {
                 let _ = wright_registry::delivery::rollback_delivery(&db, tx_id).await;
                 let _ = wright_registry::delivery::cleanup_delivery(&db, tx_id).await;
-                return Err(WrightError::ForgeError("cancelled by user".into()));
+                return Err(WrightError::Cancelled);
             }
         };
     }
@@ -532,6 +595,11 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
 
     prepare_step.success();
 
+    // One aggregate progress row for the whole forge phase. Every scheduled
+    // task is a unit; CAS hits are settled below without spawning a task.
+    let progress_session =
+        crate::util::progress::ProgressSession::begin(plan.build_set().len(), "Building");
+
     // ── Pre-update ABI snapshots for rebuild inhibition ─────────────
     let mut pre_update_abis: HashMap<String, Option<PartAbi>> = HashMap::new();
     let mut previous_epochs: HashMap<String, Option<u32>> = HashMap::new();
@@ -560,6 +628,12 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
             .filter(|t| !inhibited_tasks.contains(BuildExecutionPlan::task_base_name(t)))
             .cloned()
             .collect();
+
+        // Inhibited tasks are intentionally skipped; settle their progress
+        // slots so the aggregate row still reaches its total.
+        for _ in active_tasks.len()..batch.len() {
+            progress_session.task_finished();
+        }
 
         if active_tasks.is_empty() {
             continue;
@@ -634,6 +708,16 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
                     }
                 }
             }
+        }
+
+        // CAS-hit tasks never enter the JoinSet, so settle their progress
+        // slots now; spawned tasks are settled in completion order below.
+        let cas_hit_tasks = active_tasks
+            .iter()
+            .filter(|task| cas_hit_bases.contains(BuildExecutionPlan::task_base_name(task)))
+            .count();
+        for _ in 0..cas_hit_tasks {
+            progress_session.task_finished();
         }
 
         // 1. Forge all tasks in this batch in parallel.
@@ -736,9 +820,15 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
 
         // Settle the batch in completion order so a failure is reported the
         // moment it happens rather than when its predecessors finish.
+        // `pending` counts tasks that have not been joined yet; `join_set`
+        // itself can still contain completed-but-unjoined tasks, which must
+        // not suppress the immediate notice.
+        let mut pending = join_set.len();
         let mut failures: Vec<TaskFailure> = Vec::new();
         let mut cancelled = false;
         while let Some(joined) = join_set.join_next().await {
+            pending = pending.saturating_sub(1);
+            progress_session.task_finished();
             match joined {
                 Ok((_task, Ok(()))) => {}
                 Ok((task, Err(error))) => {
@@ -753,8 +843,8 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
                     // running; when this failure empties the batch the
                     // terminal failure report follows at once, so a notice
                     // would print the same failure twice.
-                    if !join_set.is_empty() {
-                        crate::util::logging::report_task_failure(&task, false, &error);
+                    if pending > 0 {
+                        crate::util::diagnostic::report_task_failure(&task, false, &error);
                     }
                     failures.push(TaskFailure::failed(task, error));
                 }
@@ -768,8 +858,8 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
                     let task = task_ids
                         .remove(&join_error.id())
                         .unwrap_or_else(|| "<unknown>".to_string());
-                    if !join_set.is_empty() {
-                        crate::util::logging::report_task_failure(&task, true, &join_error);
+                    if pending > 0 {
+                        crate::util::diagnostic::report_task_failure(&task, true, &join_error);
                     }
                     failures.push(TaskFailure::panicked(
                         task,
@@ -785,7 +875,7 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
             let _ = wright_registry::delivery::rollback_delivery(&db, tx_id).await;
             let _ = wright_registry::delivery::cleanup_delivery(&db, tx_id).await;
             if cancelled {
-                return Err(WrightError::ForgeError("cancelled by user".into()));
+                return Err(WrightError::Cancelled);
             }
             BatchFailures::settle(batch_idx + 1, total_batches, failures)?;
         }
@@ -925,13 +1015,89 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
                                     );
                                 }
                             } else if let AbiCompatibility::Incompatible(ref reason) = compat {
-                                info!(
-                                    verb = "Cascading",
-                                    event = "abi.break_detected",
-                                    trigger = %base,
-                                    reason = %reason,
-                                    "ABI break detected; cascading rebuild to reverse dependents"
-                                );
+                                match reason {
+                                    AbiBreakReason::SymbolsRemoved {
+                                        library: _,
+                                        missing,
+                                    } => {
+                                        let mut newly_inhibited = Vec::new();
+                                        let mut cascading = Vec::new();
+
+                                        for (downstream, trigger) in &rebuild_triggers {
+                                            if trigger == base
+                                                && rebuild_reasons.get(downstream)
+                                                    == Some(
+                                                        &crate::resolve::RebuildReason::LinkDependency,
+                                                    )
+                                                && !inhibited_tasks.contains(downstream)
+                                            {
+                                                let downstream_imports = pre_update_abis
+                                                    .get(downstream)
+                                                    .and_then(|opt| opt.as_ref())
+                                                    .map(|abi| &abi.imported_symbols);
+
+                                                let conflicts = if let Some(imports) =
+                                                    downstream_imports
+                                                    && !imports.is_empty()
+                                                {
+                                                    symbols_intersect(missing, imports)
+                                                } else {
+                                                    // Fail closed if consumer imports are unknown or empty
+                                                    missing.clone()
+                                                };
+
+                                                if conflicts.is_empty() {
+                                                    inhibited_tasks.insert(downstream.clone());
+                                                    newly_inhibited.push(downstream.clone());
+                                                    info!(
+                                                        verb = "Inhibiting",
+                                                        event = "abi.inhibit_rebuild",
+                                                        trigger = %base,
+                                                        consumer = %downstream,
+                                                        "None of {} removed symbol(s) are imported by consumer; inhibited reverse rebuild",
+                                                        missing.len()
+                                                    );
+                                                } else {
+                                                    cascading.push(downstream.clone());
+                                                    info!(
+                                                        verb = "Cascading",
+                                                        event = "abi.break_detected",
+                                                        trigger = %base,
+                                                        consumer = %downstream,
+                                                        conflicts = %conflicts.join(", "),
+                                                        "ABI break: consumer imports removed symbol(s); cascading rebuild"
+                                                    );
+                                                }
+                                            }
+                                        }
+
+                                        let mut queue = newly_inhibited.clone();
+                                        while let Some(parent) = queue.pop() {
+                                            for (downstream, trigger) in &rebuild_triggers {
+                                                if trigger == &parent
+                                                    && rebuild_reasons.get(downstream)
+                                                        == Some(
+                                                            &crate::resolve::RebuildReason::LinkDependency,
+                                                        )
+                                                    && !inhibited_tasks.contains(downstream)
+                                                {
+                                                    inhibited_tasks.insert(downstream.clone());
+                                                    queue.push(downstream.clone());
+                                                    newly_inhibited.push(downstream.clone());
+                                                }
+                                            }
+                                        }
+                                    }
+                                    _ => {
+                                        info!(
+                                            verb = "Cascading",
+                                            event = "abi.break_detected",
+                                            trigger = %base,
+                                            reason = %reason,
+                                            "ABI break detected; cascading rebuild to reverse dependents"
+                                        );
+                                    }
+                                }
                             }
                         }
                     }
@@ -1148,6 +1314,59 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
     let _ = wright_registry::delivery::cleanup_delivery(&db, tx_id).await;
 
     Ok(())
+}
+
+/// Build the transaction-preview rows: one per distinct plan base, with the
+/// currently deployed version (when readable) and the version the plan on
+/// disk will produce.
+async fn build_transaction_rows(
+    plan: &BuildExecutionPlan,
+    db_path: &Path,
+) -> Vec<crate::util::panel::TransactionRow> {
+    let old_db = wright_registry::database::ReadOnlyDb::open_read_only(db_path)
+        .await
+        .ok();
+    let mut rows = Vec::new();
+    let mut seen = HashSet::new();
+
+    for task in plan.build_set() {
+        let base = BuildExecutionPlan::task_base_name(task);
+        if !seen.insert(base.to_string()) {
+            continue;
+        }
+        let new_version = plan
+            .plan_path_for_task(task)
+            .and_then(|path| PlanManifest::from_file(path).ok())
+            .map(|manifest| {
+                format!(
+                    "{}-{}",
+                    manifest.metadata.version.as_deref().unwrap_or("-"),
+                    manifest.metadata.release
+                )
+            })
+            .unwrap_or_else(|| "-".to_string());
+        let old_version = match &old_db {
+            Some(db) => match db.get_plan(base).await {
+                Ok(Some(record)) => format!("{}-{}", record.version, record.release),
+                _ => "-".to_string(),
+            },
+            None => "-".to_string(),
+        };
+        let action = if old_version == "-" {
+            "install"
+        } else if old_version == new_version {
+            "reinstall"
+        } else {
+            "upgrade"
+        };
+        rows.push(crate::util::panel::TransactionRow {
+            package: base.to_string(),
+            old_version,
+            new_version,
+            action: action.to_string(),
+        });
+    }
+    rows
 }
 
 async fn register_folio_assumptions(

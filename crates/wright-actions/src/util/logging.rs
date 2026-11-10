@@ -1,11 +1,9 @@
-use crate::error::BatchFailures;
-use indicatif::{ProgressBar, ProgressStyle};
-use owo_colors::{OwoColorize, Style};
+use crate::util::progress;
+use crate::util::term;
 use std::collections::HashMap;
 use std::fmt;
-use std::io::IsTerminal;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{LazyLock, Mutex};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use tracing::Subscriber;
 use tracing::field::{Field, Visit};
 use tracing::span;
@@ -17,10 +15,81 @@ use uuid::Uuid;
 
 // ─── Color Support ─────────────────────────────────────────────────────────
 
-/// Colors are enabled iff stderr is a TTY and `NO_COLOR` is unset
-/// (see <https://no-color.org>).
-pub static USE_COLOR: LazyLock<bool> =
-    LazyLock::new(|| std::env::var_os("NO_COLOR").is_none() && std::io::stderr().is_terminal());
+/// User-selected color policy (`--color`).
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Default)]
+pub enum ColorMode {
+    /// Colour only when stderr is a TTY and `NO_COLOR` is unset.
+    #[default]
+    Auto,
+    /// Force colour even on a non-TTY.
+    Always,
+    /// Never emit ANSI escapes.
+    Never,
+}
+
+static COLOR_MODE: AtomicU8 = AtomicU8::new(0);
+
+pub fn set_color_mode(mode: ColorMode) {
+    COLOR_MODE.store(
+        match mode {
+            ColorMode::Auto => 0,
+            ColorMode::Always => 1,
+            ColorMode::Never => 2,
+        },
+        Ordering::Relaxed,
+    );
+}
+
+/// Colors are enabled iff the selected policy permits it. `Auto` requires a
+/// TTY and an unset `NO_COLOR` (see <https://no-color.org>).
+pub fn color_enabled() -> bool {
+    match COLOR_MODE.load(Ordering::Relaxed) {
+        1 => true,
+        2 => false,
+        _ => std::env::var_os("NO_COLOR").is_none() && term::is_stderr_tty(),
+    }
+}
+
+static CLI_VERBOSE: AtomicU8 = AtomicU8::new(0);
+
+/// Record the CLI verbosity for output-layout decisions (`-v` enables
+/// hanging-indent wrapping of long action bodies).
+pub fn set_verbose(level: u8) {
+    CLI_VERBOSE.store(level, Ordering::Relaxed);
+}
+
+fn cli_verbose() -> u8 {
+    CLI_VERBOSE.load(Ordering::Relaxed)
+}
+
+pub(crate) const ANSI_RESET: &str = "\x1b[0m";
+pub(crate) const ANSI_BOLD_CYAN: &str = "\x1b[1;36m";
+pub(crate) const ANSI_BOLD_GREEN: &str = "\x1b[1;32m";
+pub(crate) const ANSI_BOLD_YELLOW: &str = "\x1b[1;33m";
+pub(crate) const ANSI_BOLD_RED: &str = "\x1b[1;31m";
+pub(crate) const ANSI_BOLD_BLUE: &str = "\x1b[1;34m";
+
+/// Paint `text` with one of the basic ANSI 16-colour SGR codes.
+pub(crate) fn style(text: &str, code: &str) -> String {
+    if color_enabled() {
+        format!("{code}{text}{ANSI_RESET}")
+    } else {
+        text.to_string()
+    }
+}
+
+/// Status-word colour category. Preparation/network/verification/removal is
+/// bold cyan; build progression and success is bold green; terminal failures
+/// are bold red.
+pub(crate) fn verb_style_code(verb: &str) -> &'static str {
+    match verb {
+        "Fetching" | "Downloading" | "Downloaded" | "Verifying" | "Extracting" | "Patching"
+        | "Updating" | "Removing" | "Cleaning" | "Purging" | "Checking" | "Linting"
+        | "Submodules" => ANSI_BOLD_CYAN,
+        "Failed" | "Aborted" => ANSI_BOLD_RED,
+        _ => ANSI_BOLD_GREEN,
+    }
+}
 
 /// Width of the right-aligned verb column. Matches Cargo (12).
 pub const VERB_WIDTH: usize = 12;
@@ -34,237 +103,140 @@ pub fn continuation_indent() -> String {
 }
 
 /// Render a Cargo-style action line: `{verb:>12} {msg}`.
-/// Standard verbs are bold green; the terminal failure verbs
-/// `Failed` and `Aborted` are bold red.
+///
+/// The status word is the only coloured element. The body is compacted
+/// (local paths become `~/…` or cwd-relative), kept on one terminal line,
+/// and continuation lines are hanging-indented by 13 spaces. In verbose mode
+/// an over-long body wraps at word boundaries instead of being truncated.
 pub fn format_action(verb: &str, msg: &str) -> String {
-    let padded = format!("{:>w$}", verb, w = VERB_WIDTH);
-    if *USE_COLOR {
-        let style = if matches!(verb, "Failed" | "Aborted") {
-            Style::new().red().bold()
-        } else {
-            Style::new().green().bold()
-        };
-        format!("{} {}", padded.style(style), msg)
+    let width = if term::is_stderr_tty() {
+        term::safe_terminal_width()
     } else {
-        format!("{} {}", padded, msg)
+        usize::MAX
+    };
+    format_action_with_width(verb, msg, width)
+}
+
+/// Testable form of [`format_action`] with an explicit terminal width.
+pub fn format_action_with_width(verb: &str, msg: &str, width: usize) -> String {
+    let body =
+        term::compact_paths_in_text(&term::sanitize_terminal_text(msg)).replace('\t', "    ");
+    let mut lines: Vec<String> = body.lines().map(str::to_string).collect();
+    if lines.is_empty() {
+        lines.push(String::new());
     }
+
+    if cli_verbose() > 0 && width != usize::MAX && lines.len() == 1 {
+        let available = width.saturating_sub(VERB_WIDTH + 1);
+        if available > 0 && term::visible_width(&lines[0]) > available {
+            lines = wrap_words(&lines[0], available, width.saturating_sub(VERB_WIDTH + 1));
+        }
+    }
+
+    let mut rendered = render_action_line(verb, &lines[0], width);
+    for line in lines.iter().skip(1) {
+        let indent = continuation_indent();
+        let trimmed = line.trim_start();
+        let already_indented = line.len().saturating_sub(trimmed.len()) > VERB_WIDTH;
+        let plain = if already_indented {
+            line.trim_end().to_string()
+        } else {
+            format!("{indent}{}", trimmed.trim_end())
+        };
+        rendered.push('\n');
+        rendered.push_str(&truncate_plain(&plain, width));
+    }
+    rendered
+}
+
+fn render_action_line(verb: &str, body: &str, width: usize) -> String {
+    let padded = format!("{:>width$}", verb, width = VERB_WIDTH);
+    let plain = if body.is_empty() {
+        padded.clone()
+    } else {
+        format!("{padded} {body}")
+    };
+    let plain = truncate_plain(&plain, width);
+
+    if plain.starts_with(&padded) {
+        format!(
+            "{}{}",
+            style(&padded, verb_style_code(verb)),
+            &plain[padded.len()..]
+        )
+    } else {
+        plain
+    }
+}
+
+fn truncate_plain(text: &str, width: usize) -> String {
+    if width == usize::MAX {
+        text.to_string()
+    } else {
+        term::truncate_visible(text, width, "...")
+    }
+}
+
+fn wrap_words(text: &str, first_width: usize, continuation_width: usize) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut current = String::new();
+    let mut limit = first_width;
+
+    for word in text.split_whitespace() {
+        let candidate_width = if current.is_empty() {
+            term::visible_width(word)
+        } else {
+            term::visible_width(&current) + 1 + term::visible_width(word)
+        };
+        if candidate_width > limit && !current.is_empty() {
+            lines.push(std::mem::take(&mut current));
+            limit = continuation_width;
+        }
+        if !current.is_empty() {
+            current.push(' ');
+        }
+        current.push_str(word);
+    }
+    if !current.is_empty() {
+        lines.push(current);
+    }
+    if lines.is_empty() {
+        lines.push(String::new());
+    }
+    lines
 }
 
 /// `warning: <msg>` with the prefix in bold yellow.
 pub fn format_warn(msg: &str) -> String {
-    let prefix = "warning:";
-    if *USE_COLOR {
-        format!("{} {}", prefix.style(Style::new().yellow().bold()), msg)
-    } else {
-        format!("{} {}", prefix, msg)
-    }
+    fit_terminal_line(format!(
+        "{} {}",
+        style("warning:", ANSI_BOLD_YELLOW),
+        term::sanitize_single_line(msg)
+    ))
 }
 
 /// `error: <msg>` with the prefix in bold red.
 pub fn format_error(msg: &str) -> String {
-    let prefix = "error:";
-    if *USE_COLOR {
-        format!("{} {}", prefix.style(Style::new().red().bold()), msg)
-    } else {
-        format!("{} {}", prefix, msg)
-    }
+    fit_terminal_line(format_error_raw(msg))
 }
 
-/// Build a multi-line failure report for a terminal error, in the style
-/// of `cargo` / `anyhow`.
-///
-/// The report is driven by the real error chain (`std::error::Error::source`),
-/// never by re-parsing Display output: every chain node contributes at most
-/// one entry, so messages that themselves contain `": "` (database error
-/// `(code: 8) …`, TOML parse errors, `(see log: …)` suffixes) can no longer
-/// be shredded into fake, numbered "causes".
-///
-/// A node's own message is recovered by stripping its source's Display off
-/// the end of its own — `"{msg}: {source}"` is this workspace's nesting
-/// format (see `WrightError::context`). Nodes whose own text is empty
-/// (`#[error(transparent)]` wrappers) or exactly a variant label
-/// (`forge error`, `database error`, …) carry no information and are
-/// skipped. Nodes left over from string-flattened construction get leading
-/// variant labels stripped, but their text is otherwise shown whole —
-/// never split.
-///
-/// Layout follows `cargo`: zero-indent `error:` headline, blank separator,
-/// `Caused by:` block with 4-space indented unnumbered entries (multi-line
-/// messages keep their internal alignment), blank separator, log-file hint.
-///
-/// Returns a `Vec<String>` so the caller can print each line through
-/// `MULTI.println` — which serializes against active progress bars.
-pub fn format_failure_report(
-    err: &(dyn std::error::Error + 'static),
-    log_path: &std::path::Path,
-) -> Vec<String> {
-    let mut chain = error_chain_messages(err);
-    let head = if chain.is_empty() {
-        "command failed".to_string()
-    } else {
-        chain.remove(0)
-    };
-
-    let mut lines = Vec::new();
-    lines.push(format_error(&head));
-    if !chain.is_empty() {
-        lines.push(String::new());
-        lines.push("Caused by:".to_string());
-        push_indented(&mut lines, 4, &chain);
-    }
-    lines.push(String::new());
-    lines.push(format!("See {} for the full trace.", log_path.display()));
-    lines
-}
-
-/// Flatten an error's chain into a single line — the same per-node
-/// segmentation as the terminal failure report, rejoined with `": "`.
-/// Used for the immediate per-task failure notice.
-pub fn flatten_error_causes(err: &(dyn std::error::Error + 'static)) -> String {
-    error_chain_messages(err).join(": ")
-}
-
-/// Emit the immediate one-line notice for a task that failed while batch
-/// siblings are still running. Cargo-style: the failing task's siblings
-/// keep running, and every failure is settled together once the batch
-/// completes (see [`BatchFailures`]). Callers skip this notice for the
-/// failure that empties a batch — the terminal failure report follows
-/// immediately and would print the same failure twice.
-pub fn report_task_failure(task: &str, panicked: bool, error: &(dyn std::error::Error + 'static)) {
-    let causes = flatten_error_causes(error);
-    let outcome = if panicked { "panicked" } else { "failed" };
-    if causes.is_empty() {
-        tracing::error!(event = "task.failed", task_name = %task, "task '{task}' {outcome}");
-    } else {
-        tracing::error!(
-            event = "task.failed",
-            task_name = %task,
-            "task '{task}' {outcome}: {causes}"
-        );
-    }
-}
-
-/// Build the settlement report for a batch that finished with more than one
-/// failed task — the multi-failure counterpart of [`format_failure_report`].
-/// Each entry carries one task's headline with its own cause chain nested
-/// underneath, so a long parallel run re-lists every failure that may have
-/// scrolled by since its immediate notice.
-pub fn format_batch_failure_report(
-    failures: &BatchFailures,
-    log_path: &std::path::Path,
-) -> Vec<String> {
-    let mut lines = Vec::new();
-    lines.push(format_error(&failures.to_string()));
-    lines.push(String::new());
-    lines.push("Caused by:".to_string());
-    for failure in &failures.failures {
-        lines.push(format!("    {}", failure.headline()));
-        push_indented(&mut lines, 8, &error_chain_messages(&failure.error));
-    }
-    lines.push(String::new());
-    lines.push(format!("See {} for the full trace.", log_path.display()));
-    lines
-}
-
-/// Push each message under an `indent`-space margin, line by line.
-/// Multi-line messages keep their internal alignment; blank inner lines
-/// stay blank (no trailing whitespace).
-fn push_indented(lines: &mut Vec<String>, indent: usize, msgs: &[String]) {
-    let pad = " ".repeat(indent);
-    for msg in msgs {
-        for l in msg.lines() {
-            lines.push(format!("{}{}", pad, l).trim_end().to_string());
-        }
-    }
-}
-
-/// Flatten `err`'s `source()` chain into the per-node messages worth
-/// showing: headline first, then one entry per cause. Transparent wrappers
-/// and bare variant labels are dropped; no message is ever split.
-fn error_chain_messages(err: &(dyn std::error::Error + 'static)) -> Vec<String> {
-    let mut msgs = Vec::new();
-    let mut cur = Some(err);
-    while let Some(node) = cur {
-        let msg = node_own_message(node);
-        if !msg.is_empty() && !is_variant_label(&msg) {
-            msgs.push(msg);
-        }
-        cur = node.source();
-    }
-    msgs
-}
-
-/// A node's own message: its Display with its source's Display stripped off
-/// the end (`"{own}: {source}"` nesting), then any leading variant labels
-/// removed. Empty for transparent wrappers, whose Display equals their
-/// source's. When the source's text is not a suffix (source embedded
-/// mid-message), the node's Display is kept whole — the source still
-/// appears as its own entry, so nothing is lost.
-fn node_own_message(err: &(dyn std::error::Error + 'static)) -> String {
-    let full = err.to_string();
-    let own = match err.source() {
-        Some(src) => {
-            let child = src.to_string();
-            if full == child {
-                String::new()
-            } else if !child.is_empty() && full.ends_with(&child) {
-                full[..full.len() - child.len()]
-                    .trim_end_matches([' ', ':'])
-                    .to_string()
-            } else {
-                full
-            }
-        }
-        None => full,
-    };
-    strip_variant_labels(&own)
-}
-
-/// Remove leading `"<label>: "` prefixes left over from string-flattened
-/// error construction (`VariantError(format!("…: {}", e))`). Labels are an
-/// exact, closed set drawn from this workspace's error enums, so this can
-/// never eat real message text.
-fn strip_variant_labels(msg: &str) -> String {
-    let mut s = msg;
-    for _ in 0..4 {
-        match s.split_once(": ") {
-            Some((head, rest)) if is_variant_label(head) && !rest.is_empty() => s = rest,
-            _ => break,
-        }
-    }
-    s.to_string()
-}
-
-/// The bare labels emitted by this workspace's error enums
-/// (`#[error("<label>: …")]` variants), as produced by `WrightError`,
-/// `StateError`, `PartError`, `PlanError`, and `ModelError`.
-fn is_variant_label(seg: &str) -> bool {
-    matches!(
-        seg,
-        "parse error"
-            | "I/O error"
-            | "database error"
-            | "forge error"
-            | "deploy error"
-            | "remove error"
-            | "part error"
-            | "config error"
-            | "access denied"
-            | "lock error"
-            | "version error"
-            | "dependency error"
-            | "part not found"
-            | "ambiguous target"
-            | "part already deployed"
-            | "upgrade error"
-            | "script error"
-            | "validation error"
-            | "isolation error"
-            | "network error"
-            | "TOML deserialization error"
-            | "SQLite error"
-            | "cache error"
+/// Untruncated `error: <msg>` used while assembling a diagnostic block. The
+/// block is truncated only after its full form has been captured for the file
+/// log.
+pub(crate) fn format_error_raw(msg: &str) -> String {
+    format!(
+        "{} {}",
+        style("error:", ANSI_BOLD_RED),
+        term::sanitize_single_line(msg)
     )
+}
+
+fn fit_terminal_line(line: String) -> String {
+    if term::is_stderr_tty() && !line.contains('\n') && !line.contains("(see log:") {
+        term::truncate_ansi(&line, term::safe_terminal_width(), "...")
+    } else {
+        line
+    }
 }
 
 /// Today's rolling-daily file path for the wright log.
@@ -278,7 +250,10 @@ pub fn today_log_path(logs_dir: &std::path::Path) -> std::path::PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::error::WrightError;
+    use crate::error::{Diagnostic, WrightError};
+    use crate::util::diagnostic::{
+        flatten_error_causes, format_batch_failure_report, format_failure_report,
+    };
 
     // Stand-ins for database-style foreign errors whose Display nests the
     // source's text: "error returned from database: (code: 8) …".
@@ -325,7 +300,7 @@ mod tests {
         );
         let path = std::path::PathBuf::from("/log");
         let lines = format_failure_report(&err, &path);
-        assert_eq!(lines.len(), 7, "lines: {lines:?}");
+        assert_eq!(lines.len(), 6, "lines: {lines:?}");
         assert!(
             lines[0].contains("error:")
                 && lines[0].contains("failed to begin delivery transaction"),
@@ -333,15 +308,14 @@ mod tests {
             lines[0]
         );
         assert!(!lines[0].contains("SQLite"), "headline: {}", lines[0]);
-        assert!(lines[1].is_empty());
-        assert_eq!(lines[2], "Caused by:");
-        assert_eq!(lines[3], "    error returned from database");
+        assert_eq!(lines[1], "   |");
+        assert_eq!(lines[2], "   = error returned from database");
         assert_eq!(
-            lines[4],
-            "    (code: 8) attempt to write a readonly database"
+            lines[3],
+            "   = (code: 8) attempt to write a readonly database"
         );
-        assert!(lines[5].is_empty());
-        assert!(lines[6].starts_with("See "));
+        assert_eq!(lines[4], "   |");
+        assert!(lines[5].starts_with("help: see "), "help: {}", lines[5]);
         for line in &lines {
             assert!(
                 !line.trim_start().starts_with("0:") && !line.trim_start().starts_with("1:"),
@@ -359,7 +333,7 @@ mod tests {
         ));
         let path = std::path::PathBuf::from("/log");
         let lines = format_failure_report(&err, &path);
-        assert_eq!(lines.len(), 3, "lines: {lines:?}");
+        assert_eq!(lines.len(), 2, "lines: {lines:?}");
         assert!(
             lines[0].contains("bad version spec"),
             "headline: {}",
@@ -381,7 +355,7 @@ mod tests {
         );
         let path = std::path::PathBuf::from("/log");
         let lines = format_failure_report(&err, &path);
-        assert_eq!(lines.len(), 3, "lines: {lines:?}");
+        assert_eq!(lines.len(), 2, "lines: {lines:?}");
         assert!(
             lines[0].contains(
                 "task 'b' failed: forge error: error returned from database: (code: 8) attempt to write a readonly database"
@@ -402,14 +376,13 @@ mod tests {
         let lines = format_failure_report(&err, &path);
         let expected: Vec<String> = [
             "error: failed to parse plan file",
-            "",
-            "Caused by:",
-            "    TOML parse error at line 3, column 5",
-            "      |",
-            "    3 | bad = [",
-            "      |     ^",
-            "",
-            "See /log for the full trace.",
+            "   |",
+            "   = TOML parse error at line 3, column 5",
+            "   =   |",
+            "   = 3 | bad = [",
+            "   =   |     ^",
+            "   |",
+            "help: see /log for the full trace.",
         ]
         .iter()
         .map(|s| s.to_string())
@@ -420,25 +393,6 @@ mod tests {
             lines[0]
         );
         assert_eq!(&lines[1..], &expected[1..]);
-    }
-
-    #[test]
-    fn failure_report_hint_suffix_survives_whole() {
-        // "(hint: …)" used to need a dedicated re-join heuristic; with no
-        // splitting at all it simply stays put.
-        let err = WrightError::AccessDenied(
-            "permission denied for lock file /var/lib/wright/locks/cmd-wright.lock".to_string(),
-        );
-        let path = std::path::PathBuf::from("/log");
-        let lines = format_failure_report(&err, &path);
-        assert_eq!(lines.len(), 3, "lines: {lines:?}");
-        assert!(
-            lines[0].contains(
-                "permission denied for lock file /var/lib/wright/locks/cmd-wright.lock. (hint: try running with sudo)"
-            ),
-            "headline: {}",
-            lines[0]
-        );
     }
 
     #[test]
@@ -471,9 +425,10 @@ mod tests {
             failures: vec![
                 TaskFailure::failed(
                     "igc",
-                    WrightError::ForgeError(
-                        "stage 'compile' failed with exit code 1 (see log: /tmp/compile.log)"
-                            .to_string(),
+                    WrightError::diagnostic(
+                        Diagnostic::new("failed to build package `igc` in phase `compile`")
+                            .note("stage 'compile' failed with exit code 1")
+                            .log("/tmp/compile.log"),
                     ),
                 ),
                 TaskFailure::panicked("neenee", WrightError::ForgeError("task panicked".into())),
@@ -481,43 +436,128 @@ mod tests {
         };
         let path = std::path::PathBuf::from("/log");
         let lines = format_batch_failure_report(&batch, &path);
-        // headline / blank / Caused by / task / cause / task / cause / blank / see ...
-        assert_eq!(lines.len(), 9, "lines: {lines:?}");
         assert!(lines[0].contains("2 tasks failed in batch 1/2"));
-        assert_eq!(lines[2], "Caused by:");
-        assert_eq!(lines[3], "    task 'igc' failed");
-        assert_eq!(
-            lines[4],
-            "        stage 'compile' failed with exit code 1 (see log: /tmp/compile.log)"
+        assert!(lines.iter().any(|line| line == "   = task 'igc' failed"));
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.contains("failed to build package `igc`")),
+            "lines: {lines:?}"
         );
-        assert_eq!(lines[5], "    task 'neenee' panicked");
-        assert_eq!(lines[6], "        task panicked");
-        assert!(lines[8].starts_with("See "));
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.contains("stage 'compile' failed with exit code 1")),
+            "lines: {lines:?}"
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|line| line == "   = task 'neenee' panicked")
+        );
+        assert!(lines.iter().any(|line| line.contains("task panicked")));
+        assert!(lines.iter().any(|line| line.starts_with("help: see ")));
+    }
+
+    #[test]
+    fn action_line_has_twelve_column_verb_and_hanging_indent() {
+        let line = format_action_with_width("Compiling", "zlib v1.3.1", 80);
+        assert!(line.starts_with("   Compiling zlib v1.3.1"), "line: {line}");
+
+        let multiline = format_action_with_width("Verifying", "one\n  two\nthree", 80);
+        let lines: Vec<&str> = multiline.lines().collect();
+        assert_eq!(lines.len(), 3, "lines: {lines:?}");
+        assert!(
+            lines[0].starts_with("   Verifying one"),
+            "line: {}",
+            lines[0]
+        );
+        assert_eq!(lines[1], "             two");
+        assert_eq!(lines[2], "             three");
+    }
+
+    #[test]
+    fn action_line_truncates_at_terminal_width() {
+        let line = format_action_with_width(
+            "Packaging",
+            "zlib v1.3.1 -> zlib-1.3.1-1-x86_64.pkg.tar.zst",
+            40,
+        );
+        assert!(term::visible_width(&line) <= 40, "line: {line}");
+        assert!(line.ends_with("..."), "line: {line}");
+    }
+
+    #[test]
+    fn status_word_categories_use_basic_ansi_colours() {
+        assert_eq!(verb_style_code("Fetching"), ANSI_BOLD_CYAN);
+        assert_eq!(verb_style_code("Compiling"), ANSI_BOLD_GREEN);
+        assert_eq!(verb_style_code("Finished"), ANSI_BOLD_GREEN);
+        assert_eq!(verb_style_code("Failed"), ANSI_BOLD_RED);
+    }
+
+    #[test]
+    fn integrity_failure_uses_location_and_help_panel() {
+        let err = WrightError::diagnostic(
+            Diagnostic::new("failed to verify integrity of `openssl-3.3.2.tar.gz`")
+                .location("/var/cache/pkg/sources/openssl-3.3.2.tar.gz")
+                .note("expected: e3b0")
+                .note("  actual: 8f43")
+                .help("try running `wright clean --sources` to re-fetch corrupted archives"),
+        );
+        let path = std::path::PathBuf::from("/log");
+        let lines = format_failure_report(&err, &path);
+        assert_eq!(
+            lines[0],
+            "error: failed to verify integrity of `openssl-3.3.2.tar.gz`"
+        );
+        assert_eq!(
+            lines[1],
+            "  --> /var/cache/pkg/sources/openssl-3.3.2.tar.gz"
+        );
+        assert_eq!(lines[2], "   |");
+        assert_eq!(lines[3], "   = expected: e3b0");
+        assert_eq!(lines[4], "   =   actual: 8f43");
+        assert_eq!(lines[5], "   |");
+        assert!(
+            lines[6].contains("wright clean --sources"),
+            "help: {}",
+            lines[6]
+        );
+    }
+
+    #[test]
+    fn build_failure_reads_the_stage_log_tail() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("compile.log");
+        std::fs::write(
+            &log,
+            "=== Stage: compile ===\n--- stdout ---\n[ 45%] Building CXX object\n\
+             /build/src/Compression.cpp:24:10: fatal error: zlib.h: No such file\n\
+             compilation terminated.\n",
+        )
+        .unwrap();
+        let err = WrightError::diagnostic(
+            Diagnostic::new("failed to build package `badcompile` in phase `compile`")
+                .note("stage 'compile' failed with exit code 1")
+                .log(&log)
+                .help("rerun with `-v` to inspect the full build interactively"),
+        );
+        let lines = format_failure_report(&err, &std::path::PathBuf::from("/log"));
+        let joined = lines.join("\n");
+        assert!(
+            joined.contains("  | [ 45%] Building CXX object"),
+            "{joined}"
+        );
+        assert!(joined.contains("fatal error: zlib.h"), "{joined}");
+        assert!(joined.contains("   = log:  "), "{joined}");
+        assert!(joined.contains("showing last"), "{joined}");
     }
 }
 
 // ─── Trace ID Management ───────────────────────────────────────────────────
 
-thread_local! {
-    static TRACE_ID: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
-}
-
 pub fn init_trace_id() -> String {
-    let id = Uuid::new_v4().to_string();
-    TRACE_ID.with(|t| *t.borrow_mut() = Some(id.clone()));
-    id
-}
-
-pub fn current_trace_id() -> Option<String> {
-    TRACE_ID.with(|t| t.borrow().clone())
-}
-
-pub fn set_trace_id(id: String) {
-    TRACE_ID.with(|t| *t.borrow_mut() = Some(id));
-}
-
-pub fn clear_trace_id() {
-    TRACE_ID.with(|t| *t.borrow_mut() = None);
+    Uuid::new_v4().to_string()
 }
 
 // ─── CLI Output Layer ──────────────────────────────────────────────────────
@@ -535,16 +575,12 @@ pub fn cli_warn_count() -> usize {
 }
 
 /// Silence ALL CLI-layer output. Use this on the terminal-failure path
-/// after `MULTI.clear()` so in-flight cleanup-path tracing events can't
+/// after `progress::clear()` so in-flight cleanup-path tracing events can't
 /// race with the multi-line failure block we're about to print.
 ///
 /// File-layer logging is unaffected.
 pub fn suppress_cli_output() {
     SUPPRESS_CLI.store(true, Ordering::Relaxed);
-}
-
-pub fn resume_cli_output() {
-    SUPPRESS_CLI.store(false, Ordering::Relaxed);
 }
 
 /// Tracing layer that renders events as Cargo-style action lines.
@@ -553,7 +589,9 @@ pub fn resume_cli_output() {
 /// Events without `verb` go to the file log only — this forces deliberate
 /// opt-in for anything user-facing.
 ///
-/// WARN and ERROR events always emit, regardless of the `verb` field.
+/// WARN events always emit. ERROR events without a `verb` emit only when
+/// `finding = true` (the immediate per-task notice); fatal errors return
+/// through `util::diagnostic::report_fatal_error`.
 pub struct CliOutputLayer;
 
 impl Default for CliOutputLayer {
@@ -600,7 +638,10 @@ where
             Some(format_action(verb, &body))
         } else {
             match level {
-                tracing::Level::ERROR => Some(format_error(&body)),
+                // Only the immediate per-task finding is allowed to use the
+                // one-line ERROR renderer. Fatal errors must return through
+                // `report_fatal_error`; any other ERROR event is file-log only.
+                tracing::Level::ERROR if v.finding => Some(format_error(&body)),
                 tracing::Level::WARN => Some(format_warn(&body)),
                 _ => None,
             }
@@ -619,6 +660,7 @@ struct FieldExtractor {
     msg: Option<String>,
     verb: Option<String>,
     error: Option<String>,
+    finding: bool,
 }
 
 impl Visit for FieldExtractor {
@@ -640,6 +682,12 @@ impl Visit for FieldExtractor {
             _ => {}
         }
     }
+
+    fn record_bool(&mut self, field: &Field, value: bool) {
+        if field.name() == "finding" {
+            self.finding = value;
+        }
+    }
 }
 
 fn strip_quotes(s: &str) -> String {
@@ -649,45 +697,39 @@ fn strip_quotes(s: &str) -> String {
         .unwrap_or_else(|| s.to_string())
 }
 
-// ─── Spinner Layer ─────────────────────────────────────────────────────────
+// ─── Progress Layer ────────────────────────────────────────────────────────
 
-/// Tracing layer that drives a live `indicatif::MultiProgress` display from
-/// the set of currently-open spans. Each span carrying `verb` and `target`
-/// fields gets an attached `ProgressBar`; the bar is created on `on_new_span`
-/// and finished on `on_close`. Long-running work (per-stage spans, per-source
-/// fetch spans) therefore appears as a persistent row that vanishes when
-/// the work completes — no manual `ProgressBar` plumbing through call stacks.
+/// Tracing layer that feeds open spans into the single aggregate progress
+/// row. Each span carrying a `verb` field registers a live label (`target`)
+/// with [`crate::util::progress`]; the label disappears on span close.
+///
+/// The row itself is never multi-line: concurrent spans are summarized as
+/// `pkg(stage), pkg(stage)` on one terminal line, with the bar and counts.
 ///
 /// Span field conventions:
 ///   - `verb`         (required for display): action verb (e.g. `Compiling`)
-///   - `target`       (required for display): what the work is on
+///   - `target`       (optional): what the work is on
 ///   - `bytes_done`   (optional): downloaded/processed bytes
-///   - `bytes_total`  (optional): total bytes — recording this swaps the
-///     row from a spinner to a download bar
-pub struct SpinnerLayer {
-    bars: Mutex<HashMap<span::Id, BarState>>,
+///   - `bytes_total`  (optional): total bytes
+pub struct ProgressLayer {
+    spans: Mutex<HashMap<span::Id, u64>>,
 }
 
-struct BarState {
-    bar: ProgressBar,
-    has_byte_total: bool,
-}
-
-impl SpinnerLayer {
+impl ProgressLayer {
     pub fn new() -> Self {
         Self {
-            bars: Mutex::new(HashMap::new()),
+            spans: Mutex::new(HashMap::new()),
         }
     }
 }
 
-impl Default for SpinnerLayer {
+impl Default for ProgressLayer {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl<S> Layer<S> for SpinnerLayer
+impl<S> Layer<S> for ProgressLayer
 where
     S: Subscriber + for<'a> LookupSpan<'a>,
 {
@@ -700,76 +742,38 @@ where
         let Some(verb) = v.verb else { return };
         let target = v.target.unwrap_or_default();
 
-        let bar = crate::util::progress::MULTI.add(ProgressBar::new_spinner());
-        bar.set_style(spinner_style());
-        // No verb-column padding on live rows — the cargo-style 12-col
-        // alignment exists for scrolling action lines where the eye scans
-        // a column down a static log, not for animated single-row indicators.
-        bar.set_prefix(verb);
-        bar.set_message(target);
-        bar.enable_steady_tick(std::time::Duration::from_millis(120));
-
-        self.bars.lock().unwrap().insert(
-            id.clone(),
-            BarState {
-                bar,
-                has_byte_total: false,
-            },
-        );
+        let progress_id = progress::open_span(&verb, &target);
+        self.spans
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(id.clone(), progress_id);
     }
 
     fn on_record(&self, id: &span::Id, values: &span::Record<'_>, _ctx: Context<'_, S>) {
         let mut v = SpanFieldExtractor::default();
         values.record(&mut v);
 
-        let mut guard = self.bars.lock().unwrap();
-        let Some(state) = guard.get_mut(id) else {
-            return;
-        };
-        if let Some(done) = v.bytes_done {
-            state.bar.set_position(done);
-        }
-        if let Some(total) = v.bytes_total {
-            state.bar.set_length(total);
-            if !state.has_byte_total {
-                state.bar.set_style(bar_style());
-                state.has_byte_total = true;
-            }
-        }
-        if let Some(target) = v.target {
-            state.bar.set_message(target);
+        let progress_id = self
+            .spans
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(id)
+            .copied();
+        if let Some(progress_id) = progress_id {
+            progress::update_span(progress_id, v.target, v.bytes_done, v.bytes_total);
         }
     }
 
     fn on_close(&self, id: span::Id, _ctx: Context<'_, S>) {
-        if let Some(state) = self.bars.lock().unwrap().remove(&id) {
-            state.bar.finish_and_clear();
+        let progress_id = self
+            .spans
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(&id);
+        if let Some(progress_id) = progress_id {
+            progress::close_span(progress_id);
         }
     }
-}
-
-fn spinner_style() -> ProgressStyle {
-    if *USE_COLOR {
-        ProgressStyle::default_spinner()
-            .template("{spinner:.green} {prefix:.green.bold} {msg} {elapsed:.dimmed}")
-            .expect("valid spinner template")
-    } else {
-        ProgressStyle::default_spinner()
-            .template("{spinner} {prefix} {msg} {elapsed}")
-            .expect("valid spinner template")
-    }
-}
-
-fn bar_style() -> ProgressStyle {
-    let template = if *USE_COLOR {
-        "{spinner:.green} {prefix:.green.bold} {msg} {elapsed:.dimmed} [{wide_bar:.cyan/blue}] {bytes}/{total_bytes}"
-    } else {
-        "{spinner} {prefix} {msg} {elapsed} [{wide_bar}] {bytes}/{total_bytes}"
-    };
-    ProgressStyle::default_bar()
-        .template(template)
-        .expect("valid bar template")
-        .progress_chars("#\u{003e}-")
 }
 
 #[derive(Default)]
@@ -863,14 +867,15 @@ pub fn init_logging(
     //    Filtered by -v/-vv/--quiet.
     let cli_layer = CliOutputLayer::new().with_filter(cli_filter.clone());
 
-    // 3. CLI persistent spinners — one row per open span carrying `verb`.
-    //    Same filter (so --quiet hides the live display too).
-    let spinner_layer = SpinnerLayer::new().with_filter(cli_filter);
+    // 3. Aggregate progress row — open spans carrying `verb` contribute a
+    //    label to the single bottom line. Same filter (so --quiet hides the
+    //    live display too).
+    let progress_layer = ProgressLayer::new().with_filter(cli_filter);
 
     tracing_subscriber::registry()
         .with(file_layer)
         .with(cli_layer)
-        .with(spinner_layer)
+        .with(progress_layer)
         .init();
 
     guard

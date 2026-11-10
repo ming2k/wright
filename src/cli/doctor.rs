@@ -156,7 +156,7 @@ pub async fn run(args: DoctorArgs, ctx: &Context<'_>) -> Result<()> {
         Ok(db) => crate::operations::doctor::execute_doctor(&db, &ctx.root_dir, ctx.config).await,
         Err(e) => {
             // A damaged registry must not take `doctor` down with it.
-            let reason = crate::util::logging::flatten_error_causes(&e);
+            let reason = crate::util::diagnostic::flatten_error_causes(&e);
             crate::operations::doctor::execute_doctor_degraded(ctx.config, &reason).await
         }
     }
