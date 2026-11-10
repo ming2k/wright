@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [5.8.6] - 2026-11-10
+
 ### Added
 - **Fine-grained consumer ABI intersection and GNU symbol versioning (ADR-0058).** ELF ABI extraction preserves default and compatibility symbol versions; missing exports are intersected with each reverse dependent's imported symbols, so only consumers that actually use a removed symbol are rebuilt. The pre-update ABI snapshot now records imported symbols as well as exported libraries.
 - **`--color=auto|always|never` global option.** `auto` (default) colours only when stderr is a TTY and `NO_COLOR` is unset; `always` forces ANSI; `never` emits no colour escapes.
