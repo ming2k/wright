@@ -10,7 +10,7 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::Duration;
 
 use super::error::{IsolationError, Result};
-use super::{CapturedOutput, IsolationConfig, IsolationOutput, spawn_stream_reader};
+use super::{CapturedOutput, IsolationConfig, IsolationOutput, spawn_stream_reader_with_hook};
 
 pub(super) fn supervise(
     mut child: Child,
@@ -56,8 +56,20 @@ pub(super) fn supervise(
         .log_stderr
         .take()
         .map(|file| Box::new(file) as Box<dyn Write + Send>);
-    let stdout_handle = spawn_stream_reader(stdout, stdout_echo, stdout_log, stdout_capture);
-    let stderr_handle = spawn_stream_reader(stderr, stderr_echo, stderr_log, stderr_capture);
+    let stdout_handle = spawn_stream_reader_with_hook(
+        stdout,
+        stdout_echo,
+        stdout_log,
+        stdout_capture,
+        config.on_output_line.clone(),
+    );
+    let stderr_handle = spawn_stream_reader_with_hook(
+        stderr,
+        stderr_echo,
+        stderr_log,
+        stderr_capture,
+        config.on_output_line.clone(),
+    );
 
     let status = child
         .wait()

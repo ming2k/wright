@@ -9,10 +9,10 @@ date: 2026-05-15
 
 ## Status
 
-Accepted. The live-row, colour, and failure-report sections are refined by
-[ADR-0059](0059-width-safe-single-line-terminal-output.md) and
-[ADR-0060](0060-typed-diagnostics-and-single-fatal-error-boundary.md); the
-span-driven action model and tense rules remain in force.
+Accepted. The live-row, transaction panel, colour, and failure-report sections
+are refined by [ADR-0059](0059-width-safe-single-line-terminal-output.md),
+[ADR-0060](0060-typed-diagnostics-and-single-fatal-error-boundary.md), and
+[ADR-0061](0061-three-phase-pipeline-viewport-and-gutterless-diagnostics.md).
 
 ## Context
 

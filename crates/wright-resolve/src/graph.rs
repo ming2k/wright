@@ -21,19 +21,23 @@ pub(super) async fn expand_missing_dependencies(
     stable_toolchain: &[String],
     reasons: &mut HashMap<String, RebuildReason>,
     triggers: &mut HashMap<String, String>,
+    parent_map: &mut HashMap<String, String>,
+    children_map: &mut HashMap<String, Vec<String>>,
 ) -> Result<usize> {
     let mut build_set: HashSet<String> = HashSet::new();
     let mut traversal_seen: HashSet<String> = HashSet::new();
     let mut queue: VecDeque<(String, usize)> = VecDeque::new();
     let mut resolved_count: usize = 0;
 
-    for path in plans_to_build.iter() {
-        if let Ok(m) = PlanManifest::from_file(path) {
-            let name = m.metadata.name.clone();
-            build_set.insert(name.clone());
-            traversal_seen.insert(name.clone());
-            queue.push_back((name.clone(), 0));
-        }
+    let mut initial_names: Vec<String> = plans_to_build
+        .iter()
+        .filter_map(|path| PlanManifest::from_file(path).ok().map(|m| m.metadata.name))
+        .collect();
+    initial_names.sort();
+    for name in initial_names {
+        build_set.insert(name.clone());
+        traversal_seen.insert(name.clone());
+        queue.push_back((name, 0));
     }
 
     while let Some((name, depth)) = queue.pop_front() {
@@ -67,6 +71,13 @@ pub(super) async fn expand_missing_dependencies(
 
             if traversal_seen.insert(dep_plan_name.clone()) {
                 trace!(event = "graph.enqueued", plan_name = %dep_plan_name, depth = dep_depth, "Dependency enqueued");
+                parent_map
+                    .entry(dep_plan_name.clone())
+                    .or_insert_with(|| name.clone());
+                children_map
+                    .entry(name.clone())
+                    .or_default()
+                    .push(dep_plan_name.clone());
                 queue.push_back((dep_plan_name.clone(), dep_depth));
             }
 
@@ -85,6 +96,9 @@ pub(super) async fn expand_missing_dependencies(
                 resolved_count += 1;
                 plans_to_build.insert(plan_path.clone());
                 build_set.insert(dep_plan_name.clone());
+                parent_map
+                    .entry(dep_plan_name.clone())
+                    .or_insert_with(|| name.clone());
                 triggers
                     .entry(dep_plan_name.clone())
                     .or_insert_with(|| name.clone());
@@ -134,6 +148,13 @@ pub(super) async fn expand_missing_dependencies(
 
                         if traversal_seen.insert(rdep_plan_name.clone()) {
                             trace!(event = "graph.enqueued", plan_name = %rdep_plan_name, depth = rdep_depth, needed_by = %build_dep_plan_name, "Reverse dependency enqueued");
+                            parent_map
+                                .entry(rdep_plan_name.clone())
+                                .or_insert_with(|| cur.clone());
+                            children_map
+                                .entry(cur.clone())
+                                .or_default()
+                                .push(rdep_plan_name.clone());
                             queue.push_back((rdep_plan_name.clone(), rdep_depth));
                         }
 
@@ -147,6 +168,9 @@ pub(super) async fn expand_missing_dependencies(
                             resolved_count += 1;
                             plans_to_build.insert(rdep_plan_path.clone());
                             build_set.insert(rdep_plan_name.clone());
+                            parent_map
+                                .entry(rdep_plan_name.clone())
+                                .or_insert_with(|| cur.clone());
                             triggers
                                 .entry(rdep_plan_name.clone())
                                 .or_insert_with(|| build_dep_plan_name.clone());

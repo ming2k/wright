@@ -47,6 +47,8 @@ pub struct IsolationOutput {
 
 const TAIL_BYTES: u64 = 16384;
 
+pub type OutputLineHook = std::sync::Arc<dyn Fn(&str) + Send + Sync>;
+
 /// Spawn a thread that reads from `source` in 8 KB chunks, streams to
 /// `dest` file, optionally echoes to the terminal and/or a log sink, and
 /// keeps the last [`TAIL_BYTES`] for error display.  Returns a
@@ -54,14 +56,27 @@ const TAIL_BYTES: u64 = 16384;
 /// caller to read.
 pub fn spawn_stream_reader<R: Read + Send + 'static>(
     source: R,
+    echo_to: Option<Box<dyn Write + Send>>,
+    log_to: Option<Box<dyn Write + Send>>,
+    dest: std::fs::File,
+) -> std::thread::JoinHandle<CapturedOutput> {
+    spawn_stream_reader_with_hook(source, echo_to, log_to, dest, None)
+}
+
+/// Like [`spawn_stream_reader`], additionally invoking `on_line` with the
+/// latest non-empty line whenever a newline or carriage-return boundary is read.
+pub fn spawn_stream_reader_with_hook<R: Read + Send + 'static>(
+    source: R,
     mut echo_to: Option<Box<dyn Write + Send>>,
     mut log_to: Option<Box<dyn Write + Send>>,
     mut dest: std::fs::File,
+    on_line: Option<OutputLineHook>,
 ) -> std::thread::JoinHandle<CapturedOutput> {
     std::thread::spawn(move || {
         let mut buf = [0u8; 8192];
         let mut total: u64 = 0;
         let mut source = source;
+        let mut line_buf: Vec<u8> = Vec::new();
         loop {
             match source.read(&mut buf) {
                 Ok(0) => break,
@@ -74,6 +89,26 @@ pub fn spawn_stream_reader<R: Read + Send + 'static>(
                     if let Some(ref mut w) = log_to {
                         let _ = w.write_all(&buf[..n]);
                         let _ = w.flush();
+                    }
+                    if let Some(ref hook) = on_line {
+                        line_buf.extend_from_slice(&buf[..n]);
+                        if let Some(last_sep) =
+                            line_buf.iter().rposition(|&b| b == b'\n' || b == b'\r')
+                        {
+                            let completed = &line_buf[..last_sep];
+                            if let Some(latest) = completed
+                                .split(|&b| b == b'\n' || b == b'\r')
+                                .rev()
+                                .map(|s| String::from_utf8_lossy(s))
+                                .find(|s| !s.trim().is_empty())
+                            {
+                                hook(latest.trim());
+                            }
+                            line_buf.drain(..=last_sep);
+                        } else if line_buf.len() > 4096 {
+                            let drain_to = line_buf.len() - 1024;
+                            line_buf.drain(..drain_to);
+                        }
                     }
                     total += n as u64;
                 }
@@ -139,6 +174,9 @@ pub struct IsolationConfig {
     /// integration tests may point this at a compatible Wright binary.
     #[doc(hidden)]
     pub helper_executable: Option<PathBuf>,
+    /// Optional callback invoked with the latest non-empty output line as child
+    /// stdout/stderr streams arrive.
+    pub on_output_line: Option<OutputLineHook>,
 }
 
 impl IsolationConfig {
@@ -163,6 +201,7 @@ impl IsolationConfig {
             log_stderr: None,
             dep_mounts: Vec::new(),
             helper_executable: None,
+            on_output_line: None,
         }
     }
 

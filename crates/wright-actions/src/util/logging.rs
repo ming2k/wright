@@ -63,11 +63,13 @@ fn cli_verbose() -> u8 {
 }
 
 pub(crate) const ANSI_RESET: &str = "\x1b[0m";
+pub(crate) const ANSI_BOLD: &str = "\x1b[1m";
+pub(crate) const ANSI_DIM: &str = "\x1b[2m";
+pub(crate) const ANSI_DIM_GREEN: &str = "\x1b[2;32m";
 pub(crate) const ANSI_BOLD_CYAN: &str = "\x1b[1;36m";
 pub(crate) const ANSI_BOLD_GREEN: &str = "\x1b[1;32m";
 pub(crate) const ANSI_BOLD_YELLOW: &str = "\x1b[1;33m";
 pub(crate) const ANSI_BOLD_RED: &str = "\x1b[1;31m";
-pub(crate) const ANSI_BOLD_BLUE: &str = "\x1b[1;34m";
 
 /// Paint `text` with one of the basic ANSI 16-colour SGR codes.
 pub(crate) fn style(text: &str, code: &str) -> String {
@@ -96,8 +98,8 @@ pub const VERB_WIDTH: usize = 12;
 
 /// Indentation for continuation lines under a verb header's message column:
 /// the right-aligned verb column plus its separating space. Multi-line
-/// reports (`Timing`, `Cascading`) prefix their rows with it so the body
-/// aligns with the header message regardless of verb length.
+/// reports (`Resolving dependencies`, `Summary`, `Timing`) prefix their rows
+/// with it so the body aligns with the header message regardless of verb length.
 pub fn continuation_indent() -> String {
     " ".repeat(VERB_WIDTH + 1)
 }
@@ -300,23 +302,23 @@ mod tests {
         );
         let path = std::path::PathBuf::from("/log");
         let lines = format_failure_report(&err, &path);
-        assert_eq!(lines.len(), 6, "lines: {lines:?}");
+        let plain: Vec<String> = lines.iter().map(|l| term::strip_ansi(l)).collect();
+        assert_eq!(plain.len(), 4, "lines: {plain:?}");
         assert!(
-            lines[0].contains("error:")
-                && lines[0].contains("failed to begin delivery transaction"),
+            plain[0].contains("error:")
+                && plain[0].contains("failed to begin delivery transaction"),
             "headline: {}",
-            lines[0]
+            plain[0]
         );
-        assert!(!lines[0].contains("SQLite"), "headline: {}", lines[0]);
-        assert_eq!(lines[1], "   |");
-        assert_eq!(lines[2], "   = error returned from database");
-        assert_eq!(
-            lines[3],
-            "   = (code: 8) attempt to write a readonly database"
+        assert!(!plain[0].contains("SQLite"), "headline: {}", plain[0]);
+        assert_eq!(plain[1], "  error returned from database");
+        assert_eq!(plain[2], "  (code: 8) attempt to write a readonly database");
+        assert!(
+            plain[3].starts_with("  help      see "),
+            "help: {}",
+            plain[3]
         );
-        assert_eq!(lines[4], "   |");
-        assert!(lines[5].starts_with("help: see "), "help: {}", lines[5]);
-        for line in &lines {
+        for line in &plain {
             assert!(
                 !line.trim_start().starts_with("0:") && !line.trim_start().starts_with("1:"),
                 "cause entries are never numbered: {line}"
@@ -374,25 +376,24 @@ mod tests {
         let err = context("failed to parse plan file", TomlLike);
         let path = std::path::PathBuf::from("/log");
         let lines = format_failure_report(&err, &path);
+        let plain: Vec<String> = lines.iter().map(|l| term::strip_ansi(l)).collect();
         let expected: Vec<String> = [
             "error: failed to parse plan file",
-            "   |",
-            "   = TOML parse error at line 3, column 5",
-            "   =   |",
-            "   = 3 | bad = [",
-            "   =   |     ^",
-            "   |",
-            "help: see /log for the full trace.",
+            "  TOML parse error at line 3, column 5",
+            "    |",
+            "  3 | bad = [",
+            "    |     ^",
+            "  help      see /log for the full trace.",
         ]
         .iter()
         .map(|s| s.to_string())
         .collect();
         assert!(
-            lines[0].contains("error:") && lines[0].contains("failed to parse plan file"),
+            plain[0].contains("error:") && plain[0].contains("failed to parse plan file"),
             "headline: {}",
-            lines[0]
+            plain[0]
         );
-        assert_eq!(&lines[1..], &expected[1..]);
+        assert_eq!(&plain[1..], &expected[1..]);
     }
 
     #[test]
@@ -436,27 +437,28 @@ mod tests {
         };
         let path = std::path::PathBuf::from("/log");
         let lines = format_batch_failure_report(&batch, &path);
-        assert!(lines[0].contains("2 tasks failed in batch 1/2"));
-        assert!(lines.iter().any(|line| line == "   = task 'igc' failed"));
+        let plain: Vec<String> = lines.iter().map(|l| term::strip_ansi(l)).collect();
+        assert!(plain[0].contains("2 tasks failed in batch 1/2"));
+        assert!(plain.iter().any(|line| line == "  task 'igc' failed"));
         assert!(
-            lines
+            plain
                 .iter()
                 .any(|line| line.contains("failed to build package `igc`")),
-            "lines: {lines:?}"
+            "lines: {plain:?}"
         );
         assert!(
-            lines
+            plain
                 .iter()
                 .any(|line| line.contains("stage 'compile' failed with exit code 1")),
-            "lines: {lines:?}"
+            "lines: {plain:?}"
         );
+        assert!(plain.iter().any(|line| line == "  task 'neenee' panicked"));
+        assert!(plain.iter().any(|line| line.contains("task panicked")));
         assert!(
-            lines
+            plain
                 .iter()
-                .any(|line| line == "   = task 'neenee' panicked")
+                .any(|line| line.starts_with("  help      see "))
         );
-        assert!(lines.iter().any(|line| line.contains("task panicked")));
-        assert!(lines.iter().any(|line| line.starts_with("help: see ")));
     }
 
     #[test]
@@ -506,22 +508,21 @@ mod tests {
         );
         let path = std::path::PathBuf::from("/log");
         let lines = format_failure_report(&err, &path);
+        let plain: Vec<String> = lines.iter().map(|l| term::strip_ansi(l)).collect();
         assert_eq!(
-            lines[0],
+            plain[0],
             "error: failed to verify integrity of `openssl-3.3.2.tar.gz`"
         );
         assert_eq!(
-            lines[1],
-            "  --> /var/cache/pkg/sources/openssl-3.3.2.tar.gz"
+            plain[1],
+            "  location  /var/cache/pkg/sources/openssl-3.3.2.tar.gz"
         );
-        assert_eq!(lines[2], "   |");
-        assert_eq!(lines[3], "   = expected: e3b0");
-        assert_eq!(lines[4], "   =   actual: 8f43");
-        assert_eq!(lines[5], "   |");
+        assert_eq!(plain[2], "  expected  e3b0");
+        assert_eq!(plain[3], "  actual    8f43");
         assert!(
-            lines[6].contains("wright clean --sources"),
+            plain[4].contains("wright clean --sources"),
             "help: {}",
-            lines[6]
+            plain[4]
         );
     }
 
@@ -543,14 +544,14 @@ mod tests {
                 .help("rerun with `-v` to inspect the full build interactively"),
         );
         let lines = format_failure_report(&err, &std::path::PathBuf::from("/log"));
-        let joined = lines.join("\n");
+        let plain: Vec<String> = lines.iter().map(|l| term::strip_ansi(l)).collect();
+        let joined = plain.join("\n");
         assert!(
-            joined.contains("  | [ 45%] Building CXX object"),
+            joined.contains("    [ 45%] Building CXX object"),
             "{joined}"
         );
         assert!(joined.contains("fatal error: zlib.h"), "{joined}");
-        assert!(joined.contains("   = log:  "), "{joined}");
-        assert!(joined.contains("showing last"), "{joined}");
+        assert!(joined.contains("  log       "), "{joined}");
     }
 }
 
@@ -634,8 +635,18 @@ where
         // When `verb` is present it always wins — `format_action` already
         // colors `Failed`/`Aborted` red, so an ERROR-level event with a
         // verb renders as a Cargo-style action line, not as `error: …`.
+        // When a multi-line `Executing` viewport is active in non-verbose
+        // mode, stage initiation verbs are rendered inside the viewport
+        // rather than as scrolling 12-column lines (ADR-0061).
         let line = if let Some(verb) = v.verb.as_deref() {
-            Some(format_action(verb, &body))
+            if level == tracing::Level::INFO
+                && cli_verbose() == 0
+                && crate::util::progress::is_viewport_active()
+            {
+                None
+            } else {
+                Some(format_action(verb, &body))
+            }
         } else {
             match level {
                 // Only the immediate per-task finding is allowed to use the

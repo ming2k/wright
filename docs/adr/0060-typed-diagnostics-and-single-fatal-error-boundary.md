@@ -10,8 +10,11 @@ date: 2026-11-10
 ## Status
 
 Accepted. Refines the error-reporting sections of
-[ADR-0059](0059-width-safe-single-line-terminal-output.md); the visual block
-layout and progress-row rules remain in force.
+[ADR-0059](0059-width-safe-single-line-terminal-output.md); the visual gutter
+layout (`-->`, `|`, `=`) is superseded by the gutterless indented layout in
+[ADR-0061](0061-three-phase-pipeline-viewport-and-gutterless-diagnostics.md),
+while the typed `Diagnostic` value and single fatal-error boundary remain in
+force.
 
 ## Context
 

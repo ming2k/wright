@@ -548,6 +548,16 @@ mod tests {
     }
 
     #[test]
+    fn upgrade_accepts_yes() {
+        let cli = Cli::try_parse_from(["wright", "upgrade", "all", "--yes"]).unwrap();
+
+        let Commands::System(SystemCommands::Upgrade(args)) = cli.command else {
+            panic!("expected upgrade command");
+        };
+        assert!(args.yes);
+    }
+
+    #[test]
     fn launch_accepts_fresh() {
         let cli =
             Cli::try_parse_from(["wright", "launch", "--root", "/mnt/new", "--fresh"]).unwrap();

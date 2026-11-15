@@ -1,18 +1,20 @@
 ---
 id: ADR-0059
 title: "Width-safe single-line terminal output and diagnostic panels"
-status: accepted
+status: superseded
 date: 2026-11-10
+superseded_by: ADR-0061
 ---
 
 # ADR-0059: Width-safe single-line terminal output and diagnostic panels
 
 ## Status
 
-Accepted. Refines the live-row, colour, and failure-report sections of
-[ADR-0021](0021-cargo-style-span-driven-output.md); the span-driven action
-model and tense rules remain in force. The error-reporting implementation is
-refined by [ADR-0060](0060-typed-diagnostics-and-single-fatal-error-boundary.md).
+Superseded by [ADR-0061](0061-three-phase-pipeline-viewport-and-gutterless-diagnostics.md).
+Refined the live-row, colour, and failure-report sections of
+[ADR-0021](0021-cargo-style-span-driven-output.md); the error-reporting
+implementation was refined by
+[ADR-0060](0060-typed-diagnostics-and-single-fatal-error-boundary.md).
 
 ## Context
 

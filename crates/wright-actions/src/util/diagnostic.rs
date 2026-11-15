@@ -1,9 +1,9 @@
-//! Typed diagnostic rendering and the single fatal-error boundary.
+//! Typed diagnostic rendering and the single fatal-error boundary (ADR-0060, ADR-0061).
 //!
 //! Commands return `Result`; the binary entry point calls
 //! [`report_fatal_error`]. Rendering consumes [`Diagnostic`] fields directly
-//! and never parses conventions such as `path:` or `(see log:)` out of
-//! Display text.
+//! and uses clean 0/2/4-space indentation without `-->`, `|`, or `=` gutters
+//! so terminal output and build log tails remain cleanly copy-pasteable.
 
 use std::error::Error;
 use std::path::{Path, PathBuf};
@@ -11,9 +11,39 @@ use std::path::{Path, PathBuf};
 use wright_model::diagnostic::Diagnostic;
 
 use crate::error::{BatchFailures, DiagnosticError, WrightError};
-use crate::util::logging::{ANSI_BOLD_BLUE, format_error_raw, style, suppress_cli_output};
+use crate::util::logging::{ANSI_BOLD, ANSI_DIM, format_error_raw, style, suppress_cli_output};
 use crate::util::progress;
 use crate::util::term;
+
+/// Structured drill-down extracted from a failed build task for inline
+/// rendering inside the `Executing` viewport (ADR-0061).
+#[derive(Debug, Clone, Default)]
+pub struct StageFailureDrilldown {
+    pub summary_line: String,
+    pub tail_lines: Vec<String>,
+    pub log_path: Option<PathBuf>,
+}
+
+/// Extract inline drill-down details from a task error for the `Executing` viewport.
+pub fn extract_stage_failure_drilldown(err: &(dyn Error + 'static)) -> StageFailureDrilldown {
+    let diagnostic = diagnostic_from_error(err);
+    let summary_line = diagnostic
+        .notes
+        .iter()
+        .find(|n| n.contains("failed with exit code") || n.contains("exited with code"))
+        .cloned()
+        .unwrap_or_else(|| diagnostic.headline.clone());
+    let tail_lines = diagnostic
+        .log_path
+        .as_deref()
+        .map(|path| tail_lines(path, 12))
+        .unwrap_or_default();
+    StageFailureDrilldown {
+        summary_line: term::sanitize_single_line(&summary_line),
+        tail_lines,
+        log_path: diagnostic.log_path,
+    }
+}
 
 /// Render a fatal error chain. A [`DiagnosticError`] anywhere in the chain
 /// contributes its typed location, notes, log, and help; the chain's first
@@ -30,35 +60,28 @@ fn format_failure_report_body(err: &(dyn Error + 'static), log_path: &Path) -> V
 /// Render the settlement report for a batch with more than one failed task.
 ///
 /// Each task keeps its own typed block, including location, notes, log tail,
-/// and help. Nesting the blocks is deliberate: a batch can contain several
-/// independent build failures, and flattening them into one diagnostic would
-/// either lose the per-task log pointers or attach the wrong log to the wrong
-/// task.
+/// and help, indented cleanly under the task headline without gutter symbols.
 pub fn format_batch_failure_report(failures: &BatchFailures, log_path: &Path) -> Vec<String> {
     truncate_report(format_batch_failure_report_body(failures, log_path))
 }
 
 fn format_batch_failure_report_body(failures: &BatchFailures, log_path: &Path) -> Vec<String> {
     let mut lines = vec![format_error_raw(&failures.to_string())];
-    lines.push(style("   |", ANSI_BOLD_BLUE));
 
     for failure in &failures.failures {
         lines.push(format!(
-            "{}{}",
-            style("   = ", ANSI_BOLD_BLUE),
-            term::sanitize_single_line(&failure.headline())
+            "  {}",
+            style(&term::sanitize_single_line(&failure.headline()), ANSI_BOLD)
         ));
         let task = diagnostic_from_error(&failure.error);
         for line in format_diagnostic_body(&task, None) {
-            // Align nested block text with the task identity after `= `.
-            lines.push(format!("      {line}"));
+            lines.push(format!("    {line}"));
         }
     }
 
-    lines.push(style("   |", ANSI_BOLD_BLUE));
     lines.push(format!(
-        "{}see {} for the full trace.",
-        style("help: ", ANSI_BOLD_BLUE),
+        "  {:<10}see {} for the full trace.",
+        style("help", ANSI_DIM),
         term::sanitize_single_line(&crate::util::compact_path(&log_path.display().to_string()))
     ));
     lines
@@ -95,58 +118,57 @@ fn format_diagnostic_body(diagnostic: &Diagnostic, daily_log: Option<&Path>) -> 
 
     if let Some(location) = &diagnostic.location {
         lines.push(format!(
-            "{} {}",
-            style("  -->", ANSI_BOLD_BLUE),
+            "  {:<10}{}",
+            style("location", ANSI_DIM),
             term::sanitize_single_line(&location.display().to_string())
         ));
     }
 
-    if !notes.is_empty() || !tail.is_empty() {
-        lines.push(style("   |", ANSI_BOLD_BLUE));
-        for note in &notes {
-            for line in note.lines() {
-                lines.push(format!("{}{}", style("   = ", ANSI_BOLD_BLUE), line));
+    for note in &notes {
+        for line in note.lines() {
+            let trimmed = line.trim_start();
+            if let Some(rest) = trimmed.strip_prefix("expected:") {
+                lines.push(format!(
+                    "  {:<10}{}",
+                    style("expected", ANSI_DIM),
+                    rest.trim()
+                ));
+            } else if let Some(rest) = trimmed.strip_prefix("actual:") {
+                lines.push(format!(
+                    "  {:<10}{}",
+                    style("actual", ANSI_DIM),
+                    rest.trim()
+                ));
+            } else {
+                lines.push(format!("  {line}"));
             }
         }
-        if !tail.is_empty() {
-            for line in &tail {
-                lines.push(format!("{} {}", style("  |", ANSI_BOLD_BLUE), line));
-            }
-            lines.push(style("   |", ANSI_BOLD_BLUE));
-            let note = format!(
-                "showing last {} line{} of build output",
-                tail.len(),
-                if tail.len() == 1 { "" } else { "s" }
-            );
-            lines.push(format!("{}{}", style("   = note: ", ANSI_BOLD_BLUE), note));
-        } else if !notes.is_empty() {
-            lines.push(style("   |", ANSI_BOLD_BLUE));
+    }
+
+    if !tail.is_empty() {
+        for line in &tail {
+            lines.push(format!("    {line}"));
         }
     }
 
     if let Some(log_path) = &diagnostic.log_path {
         lines.push(format!(
-            "{}{}",
-            style("   = log:  ", ANSI_BOLD_BLUE),
+            "  {:<10}{}",
+            style("log", ANSI_DIM),
             term::sanitize_single_line(&log_path.display().to_string())
         ));
     }
 
     if let Some(help) = &diagnostic.help {
-        let label = if diagnostic.log_path.is_some() {
-            "   = help: "
-        } else {
-            "help: "
-        };
         lines.push(format!(
-            "{}{}",
-            style(label, ANSI_BOLD_BLUE),
+            "  {:<10}{}",
+            style("help", ANSI_DIM),
             term::sanitize_single_line(help)
         ));
     } else if let Some(daily_log) = daily_log {
         lines.push(format!(
-            "{}see {} for the full trace.",
-            style("help: ", ANSI_BOLD_BLUE),
+            "  {:<10}see {} for the full trace.",
+            style("help", ANSI_DIM),
             term::sanitize_single_line(&crate::util::compact_path(
                 &daily_log.display().to_string()
             ))
@@ -165,6 +187,7 @@ pub fn report_bootstrap_error(diagnostic: &Diagnostic) {
 
 /// The single fatal-error boundary used by the binary entry point.
 pub fn report_fatal_error(err: &WrightError, log_path: &Path) {
+    let viewport_already_rendered = progress::has_rendered_viewport_failure();
     progress::clear();
     progress::stop();
     suppress_cli_output();
@@ -190,8 +213,14 @@ pub fn report_fatal_error(err: &WrightError, log_path: &Path) {
         "fatal diagnostic"
     );
 
-    for line in truncate_report(body) {
-        progress::term_println(&line);
+    // When an interactive TTY viewport already settled the inline failure
+    // drill-down and Summary in place, avoid dumping a duplicate block below
+    // Summary. On non-TTY (pipes, CI, integration tests) or standalone errors,
+    // print the full diagnostic block.
+    if !viewport_already_rendered {
+        for line in truncate_report(body) {
+            progress::term_println(&line);
+        }
     }
 }
 
@@ -439,16 +468,11 @@ fn truncate_report(lines: Vec<String>) -> Vec<String> {
     lines
         .into_iter()
         .map(|line| {
-            // Keep actionable paths intact even on a narrow terminal; the
-            // block layout has no 12-column channel to corrupt. Inspect the
-            // ANSI-stripped text so a coloured prefix does not defeat the
-            // check.
             let plain = term::strip_ansi(&line);
             let plain = plain.trim_start();
-            if plain.starts_with("= log:")
-                || plain.starts_with("= help:")
-                || plain.starts_with("help:")
-                || plain.starts_with("-->")
+            if plain.starts_with("log ")
+                || plain.starts_with("help ")
+                || plain.starts_with("location ")
                 || plain.contains("(see log:")
             {
                 line
@@ -470,7 +494,7 @@ mod tests {
     struct Underlying;
 
     #[test]
-    fn typed_diagnostic_keeps_location_notes_log_and_help() {
+    fn typed_diagnostic_keeps_location_notes_log_and_help_without_gutters() {
         let err = WrightError::diagnostic_with_source(
             Diagnostic::new("failed to verify integrity of `zlib.tar.gz`")
                 .location("/var/cache/zlib.tar.gz")
@@ -480,24 +504,29 @@ mod tests {
             Underlying,
         );
         let lines = format_failure_report(&err, Path::new("/log"));
+        let plain: Vec<String> = lines.iter().map(|l| term::strip_ansi(l)).collect();
         assert_eq!(
-            lines[0],
+            plain[0],
             "error: failed to verify integrity of `zlib.tar.gz`"
         );
-        assert_eq!(lines[1], "  --> /var/cache/zlib.tar.gz");
-        assert_eq!(lines[2], "   |");
-        assert_eq!(lines[3], "   = expected: aaa");
-        assert_eq!(lines[4], "   =   actual: bbb");
+        assert_eq!(plain[1], "  location  /var/cache/zlib.tar.gz");
+        assert_eq!(plain[2], "  expected  aaa");
+        assert_eq!(plain[3], "  actual    bbb");
         assert!(
-            lines.iter().any(|line| line.contains("underlying failure")),
-            "{lines:?}"
+            plain.iter().any(|line| line.contains("underlying failure")),
+            "{plain:?}"
         );
         assert!(
-            lines
+            plain
                 .iter()
                 .any(|line| line.contains("re-fetch the archive")),
-            "{lines:?}"
+            "{plain:?}"
         );
+        for line in &plain {
+            assert!(
+                !line.contains("-->") && !line.starts_with("   |") && !line.starts_with("   =")
+            );
+        }
     }
 
     #[test]
@@ -537,19 +566,12 @@ mod tests {
             ],
         };
         let lines = format_batch_failure_report(&batch, Path::new("/log"));
-        assert!(lines[0].contains("2 tasks failed in batch 1/2"));
-        assert!(
-            lines
-                .iter()
-                .any(|line| line.contains("= task 'igc' failed"))
-        );
-        assert!(lines.iter().any(|line| line.contains("compile failed")));
-        assert!(lines.iter().any(|line| line.contains("exit code 1")));
-        assert!(
-            lines
-                .iter()
-                .any(|line| line.contains("= task 'neenee' panicked"))
-        );
+        let plain: Vec<String> = lines.iter().map(|l| term::strip_ansi(l)).collect();
+        assert!(plain[0].contains("2 tasks failed in batch 1/2"));
+        assert!(plain.iter().any(|line| line == "  task 'igc' failed"));
+        assert!(plain.iter().any(|line| line.contains("compile failed")));
+        assert!(plain.iter().any(|line| line.contains("exit code 1")));
+        assert!(plain.iter().any(|line| line == "  task 'neenee' panicked"));
     }
 
     #[test]
@@ -577,23 +599,26 @@ mod tests {
         };
 
         let lines = format_batch_failure_report(&batch, Path::new("/daily.log"));
+        let plain: Vec<String> = lines.iter().map(|l| term::strip_ansi(l)).collect();
         assert!(
-            lines.iter().any(|line| line.contains("fatal error: boom")),
-            "per-task log tail missing: {lines:?}"
+            plain.iter().any(|line| line.contains("fatal error: boom")),
+            "per-task log tail missing: {plain:?}"
         );
         assert!(
-            lines.iter().any(|line| line.contains("= log:")),
-            "per-task log pointer missing: {lines:?}"
+            plain
+                .iter()
+                .any(|line| line.trim_start().starts_with("log ")),
+            "per-task log pointer missing: {plain:?}"
         );
         assert!(
-            lines.iter().any(|line| line.contains("/src/igc")),
-            "per-task location missing: {lines:?}"
+            plain.iter().any(|line| line.contains("/src/igc")),
+            "per-task location missing: {plain:?}"
         );
         assert!(
-            lines
+            plain
                 .iter()
                 .any(|line| line.contains("fix the compiler error")),
-            "per-task help missing: {lines:?}"
+            "per-task help missing: {plain:?}"
         );
     }
 
@@ -603,8 +628,9 @@ mod tests {
             &Diagnostic::new("failed to load config").help("fix the file"),
             None,
         );
-        assert!(lines.iter().any(|line| line.contains("help: fix the file")));
-        assert!(!lines.iter().any(|line| line.contains("for the full trace")));
+        let plain: Vec<String> = lines.iter().map(|l| term::strip_ansi(l)).collect();
+        assert!(plain.iter().any(|line| line.contains("fix the file")));
+        assert!(!plain.iter().any(|line| line.contains("for the full trace")));
     }
 
     #[test]

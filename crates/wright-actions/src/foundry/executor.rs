@@ -172,7 +172,6 @@ struct ExecutorWrapper {
     executor: ExecutorConfig,
 }
 
-#[derive(Debug)]
 pub struct ExecutorOptions {
     pub level: IsolationLevel,
     pub base_root: PathBuf,
@@ -184,6 +183,7 @@ pub struct ExecutorOptions {
     pub cpu_count: Option<u32>,
     pub log_stdout: Option<std::fs::File>,
     pub dep_mounts: Vec<(PathBuf, PathBuf)>,
+    pub on_output_line: Option<crate::isolation::OutputLineHook>,
 }
 
 pub async fn execute_script(
@@ -251,6 +251,7 @@ pub async fn execute_script(
     config.cpu_count = options.cpu_count;
     config.log_stdout = options.log_stdout.take();
     config.dep_mounts = std::mem::take(&mut options.dep_mounts);
+    config.on_output_line = options.on_output_line.clone();
 
     if let Some(ref main_part) = options.main_part_dir {
         config

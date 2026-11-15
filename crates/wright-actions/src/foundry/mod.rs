@@ -201,6 +201,16 @@ impl Foundry {
         charge.update_hashes(manifest, manifest_path).await
     }
 
+    pub async fn prefetch_sources(
+        &self,
+        manifest: &PlanManifest,
+        plan_dir: &Path,
+        no_cache: bool,
+    ) -> Result<()> {
+        let charge = Charge::with_no_cache(&self.config, self.network_pool.clone(), no_cache);
+        charge.prefetch(manifest, plan_dir).await
+    }
+
     pub async fn build(
         &self,
         manifest: &PlanManifest,
@@ -459,6 +469,10 @@ impl Foundry {
         })?;
 
         let plan_name = &manifest.metadata.name;
+        crate::util::progress::viewport_start_node(
+            plan_name,
+            wright_model::pipeline::PipelineNode::Build,
+        );
         info!(
             verb = "Building",
             event = "build.started",
@@ -510,6 +524,11 @@ impl Foundry {
                 split_dirs: HashMap::new(),
             }
         };
+
+        crate::util::progress::viewport_finish_node(
+            plan_name,
+            wright_model::pipeline::PipelineNode::Build,
+        );
 
         Ok(FoundryResult {
             staging_dir,

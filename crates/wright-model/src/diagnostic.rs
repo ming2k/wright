@@ -13,14 +13,14 @@ use std::path::PathBuf;
 pub struct Diagnostic {
     /// One-line `error:` headline.
     pub headline: String,
-    /// Optional source location shown after `-->`.
+    /// Optional source location path.
     pub location: Option<PathBuf>,
-    /// Additional `=` rows. Embedded newlines become separate rows; terminal
-    /// control sequences are sanitized by the application renderer.
+    /// Additional context notes. Embedded newlines become separate rows;
+    /// terminal control sequences are sanitized by the application renderer.
     pub notes: Vec<String>,
     /// Optional log file whose tail is embedded in the report.
     pub log_path: Option<PathBuf>,
-    /// Optional `help:` text.
+    /// Optional `help` text.
     pub help: Option<String>,
 }
 

@@ -182,6 +182,17 @@ impl<'a> Forge<'a> {
                 stdout_log_file.take()
             };
 
+            let plan_for_hook = self.manifest.metadata.name.clone();
+            let stage_for_hook = stage_name.to_string();
+            let on_output_line: Option<crate::isolation::OutputLineHook> =
+                Some(std::sync::Arc::new(move |line: &str| {
+                    crate::util::progress::record_plan_output_line(
+                        &plan_for_hook,
+                        &stage_for_hook,
+                        line,
+                    );
+                }));
+
             let mut options = ExecutorOptions {
                 level: isolation_level,
                 base_root: self.base_root.clone(),
@@ -193,6 +204,7 @@ impl<'a> Forge<'a> {
                 cpu_count: Some(cpu_count),
                 log_stdout,
                 dep_mounts: Vec::new(),
+                on_output_line,
             };
 
             let res = match executor::execute_script(
@@ -321,6 +333,17 @@ impl<'a> Forge<'a> {
                 stdout_log_file.take()
             };
 
+            let plan_for_hook = self.manifest.metadata.name.clone();
+            let stage_for_hook = stage_name.to_string();
+            let on_output_line: Option<crate::isolation::OutputLineHook> =
+                Some(std::sync::Arc::new(move |line: &str| {
+                    crate::util::progress::record_plan_output_line(
+                        &plan_for_hook,
+                        &stage_for_hook,
+                        line,
+                    );
+                }));
+
             let mut options = ExecutorOptions {
                 level: isolation_level,
                 base_root: self.base_root.clone(),
@@ -332,6 +355,7 @@ impl<'a> Forge<'a> {
                 cpu_count: Some(cpu_count),
                 log_stdout,
                 dep_mounts: Vec::new(),
+                on_output_line,
             };
 
             let res = executor::execute_script(

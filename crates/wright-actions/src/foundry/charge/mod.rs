@@ -91,6 +91,10 @@ impl Charge {
         let source_dir = build_root.join("source");
         let marker = build_root.join(".charge_prepared");
         let digest = self.resolve_sources(manifest, plan_dir)?;
+        crate::util::progress::viewport_start_node(
+            &manifest.metadata.name,
+            wright_model::pipeline::PipelineNode::Fetch,
+        );
 
         if !self.no_cache
             && !digest.is_volatile()
@@ -102,6 +106,10 @@ impl Charge {
                 plan_name = %manifest.metadata.name,
                 source_digest = %digest.as_str(),
                 "Source content unchanged — reusing source/"
+            );
+            crate::util::progress::viewport_finish_node(
+                &manifest.metadata.name,
+                wright_model::pipeline::PipelineNode::Fetch,
             );
             return Ok(ChargeResult {
                 dir: source_dir,
@@ -146,10 +154,26 @@ impl Charge {
             .await
             .map_err(|e| WrightError::context("failed to write charge marker", e))?;
 
+        crate::util::progress::viewport_finish_node(
+            &manifest.metadata.name,
+            wright_model::pipeline::PipelineNode::Fetch,
+        );
+
         Ok(ChargeResult {
             dir: source_dir,
             digest,
         })
+    }
+
+    /// Pre-fetch and verify cached source archives in the background for a plan
+    /// in a pending wave (ADR-0061) without extracting into `build_root`.
+    pub async fn prefetch(&self, manifest: &PlanManifest, plan_dir: &Path) -> Result<()> {
+        if crate::cancellation::is_cancelled() {
+            return Err(WrightError::Cancelled);
+        }
+        self.fetch(manifest, plan_dir).await?;
+        self.verify(manifest).await?;
+        Ok(())
     }
 
     /// Total size of the plan's cached source archives — the download cost

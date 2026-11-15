@@ -54,6 +54,39 @@ pub fn safe_terminal_width() -> usize {
     terminal_width().saturating_sub(1).max(1)
 }
 
+/// Current terminal height in rows (`TIOCGWINSZ`, `LINES`, or 24 fallback).
+pub fn terminal_height() -> usize {
+    #[cfg(unix)]
+    {
+        let mut size: libc::winsize = unsafe { std::mem::zeroed() };
+        let rc = unsafe { libc::ioctl(libc::STDERR_FILENO, libc::TIOCGWINSZ, &mut size) };
+        if rc == 0 && size.ws_row > 0 {
+            return size.ws_row as usize;
+        }
+    }
+
+    if let Some(rows) = std::env::var_os("LINES")
+        .and_then(|value| value.to_str().and_then(|s| s.parse::<usize>().ok()))
+        .filter(|rows| *rows > 0)
+    {
+        return rows;
+    }
+
+    24
+}
+
+/// Erase `count` lines immediately above the cursor on a TTY (`\r\x1b[{count}A\x1b[J`).
+pub fn erase_previous_lines_if_tty(count: usize) {
+    if count == 0 || !is_stderr_tty() {
+        return;
+    }
+    use std::io::Write;
+    let mut stderr = std::io::stderr().lock();
+    let seq = format!("\r\x1b[{count}A\x1b[J");
+    let _ = stderr.write_all(seq.as_bytes());
+    let _ = stderr.flush();
+}
+
 /// Remove ANSI escapes and C0 control characters other than newline and tab.
 /// Use this for any text that originated outside the CLI (error payloads,
 /// subprocess output, plan metadata) before printing it to a terminal.

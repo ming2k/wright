@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+### Added
+- **Three-phase pipeline viewport (`Resolving dependencies`, `Executing`, `Summary`) (ADR-0061).** `wright install`, `wright upgrade`, and `wright build` now present a structured three-phase workflow:
+  - **`Resolving dependencies`** groups plans into `Targets`, `Dependencies`, and `Dependents` in DFS topological order, displays causal provenance (`from <chain>`, `links <chain>`, `inlined into <parent>`, `forced`), truncates deep hop chains beyond 3 hops (`a -> b -> ... -> z`), and uses ellipsis version transitions (`22.1.2-1 -> ...3-1`).
+  - **Interactive confirmation** (`Proceed with installation? [Y/n]`) erases itself in place (`CSI 1A\r\x1b[2K`) upon confirmation so the terminal transitions directly from `Resolving dependencies` to `Executing`. `wright upgrade` also gains `-y, --yes`.
+  - **`Executing`** renders a multi-line 20Hz ANSI viewport with horizontal pipeline nodes (`fetch -> build -> seal -> deploy`), active 1-line vertical sub-stage drill-downs aligned at Column 2 (`compile 14.2s  [142/210] Building CXX object ...`), cross-wave background source pre-fetching, and wave watermark graduation into scrollback (`built <t>`, `cached`, `reused (ABI match)`).
+  - **`Summary`** reports final outcome counts (`built`, `cached`, `reused`, `failed`, `blocked`) and total wall-clock elapsed time.
+
+### Changed
+- **Gutterless diagnostics (ADR-0061, superseding ADR-0059).** Inline viewport failure drill-downs and standalone `error:` blocks now use pure 0/2/4-space indentation and 2-column key-value labels (`location`, `expected`, `actual`, `log`, `help`) without `─`, `│`, `::`, `-->`, `|`, or `=` gutter symbols, keeping build log tails and file paths cleanly copy-pasteable.
+
 ## [5.8.6] - 2026-11-10
 
 ### Added

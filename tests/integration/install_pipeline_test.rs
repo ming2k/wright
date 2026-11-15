@@ -79,7 +79,7 @@ runtime_deps = ["wayland"]
         fresh: false,
         no_cache: false,
         dry_run: true,
-        yes: false,
+        yes: true,
         root: None,
         no_inhibit_rebuild: false,
     };

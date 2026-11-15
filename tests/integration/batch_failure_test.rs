@@ -184,7 +184,7 @@ runtime_deps = ["batch-slow"]
     );
     // The typed diagnostic keeps the stage-log pointer as a structured row.
     assert!(
-        stderr.contains("failed with exit code 3") && stderr.contains("   = log:  "),
+        stderr.contains("failed with exit code 3") && stderr.contains("  log       "),
         "stage failure must expose its log pointer; stderr: {stderr}"
     );
 
@@ -277,7 +277,7 @@ fn multiple_batch_failures_are_reported_together() {
         "expected the aggregated settlement headline; stderr: {stderr}"
     );
     assert!(
-        stderr.contains("   = task 'agg-fail-a' failed"),
+        stderr.contains("  task 'agg-fail-a' failed"),
         "expected the cause list; stderr: {stderr}"
     );
     for task in ["agg-fail-a", "agg-fail-b"] {
@@ -291,7 +291,7 @@ fn multiple_batch_failures_are_reported_together() {
         "aggregated report must retain each task's stage failure; stderr: {stderr}"
     );
     assert!(
-        stderr.matches("   = log:  ").count() >= 2,
+        stderr.matches("  log       ").count() >= 2,
         "aggregated report must retain each task's log pointer; stderr: {stderr}"
     );
 }

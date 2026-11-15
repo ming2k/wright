@@ -104,8 +104,9 @@ wright install gcc --match=all
 | `-c`, `--fresh` | Wipe the forge workspace before building plans that need an update, so they forge from scratch; does not redeploy up-to-date plans |
 | `--no-cache` | Cold install: transactionally purge `source_dir` and the CAS `store_dir` (a verified pinned `http` input is kept), then rebuild the selected plans from freshly fetched sources, bypassing the charge marker, forge checkpoints, staging cache, layers, CAS lookup, and deploy hash-skip. Stronger than `--fresh`; never deletes `parts_dir` archives. Preview with `-n` |
 | `-f`, `--force` | Cleanly reforge and redeploy, including up-to-date plans |
-| `-n`, `--dry-run` | Fully resolve the transaction, print the package table, and print the wave plan without forging or deploying |
+| `-n`, `--dry-run` | Fully resolve the transaction and print the `Resolving dependencies` report without forging or deploying |
 | `-y`, `--yes` | Skip the interactive transaction confirmation; non-TTY stdin skips it automatically |
+| `--no-inhibit-rebuild` | Do not inhibit reverse-dependency rebuilds even if the physical ABI probe proves backward compatibility |
 | `--root <PATH>` | Operate on this target root instead of `/` |
 
 ### `wright upgrade <TARGET...>`
@@ -137,9 +138,11 @@ which is not a staleness judgement.
 | `-f`, `--force` | Force reforge and redeploy even if the plan version matches |
 | `-c`, `--fresh` | Wipe the forge workspace before building plans that need an upgrade, so they forge from scratch; does not redeploy up-to-date plans |
 | `--no-cache` | Cold rebuild: transactionally purge `source_dir` and the CAS `store_dir` (verified pinned `http` inputs are kept), then rebuild every selected plan from freshly fetched sources, bypassing all derived reuse. `all` means every installed plan |
-| `-n`, `--dry-run` | Resolve the upgrade set (including reverse-dependency expansion) and print it, plus the cold-build purge set when `--no-cache` is given, without building anything |
+| `-n`, `--dry-run` | Resolve the upgrade set (including reverse-dependency expansion) and print the `Resolving dependencies` report, plus the cold-build purge set when `--no-cache` is given, without building anything |
+| `-y`, `--yes` | Skip the interactive transaction confirmation; non-TTY stdin skips it automatically |
 | `--deps-depth [N]` | Maximum depth for forward dependency expansion (`0` means unlimited, upgrading entire bottom-up chain; bare `--deps-depth` or `--deep` defaults to `0`) |
 | `--rdeps-depth [N]` | Maximum depth for reverse dependency expansion (`0` means unlimited; bare `--rdeps-depth` or `--impact` defaults to `1` for 1-hop direct consumers) |
+| `--no-inhibit-rebuild` | Do not inhibit reverse-dependency rebuilds even if the physical ABI probe proves backward compatibility |
 | `--root <PATH>` | Operate on this target root instead of `/` |
 
 ### `wright remove <TARGET...>`

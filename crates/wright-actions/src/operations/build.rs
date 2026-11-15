@@ -162,12 +162,30 @@ pub async fn execute_build(
                 )?;
                 crate::operations::cache_purge::execute(&purge).await?;
             }
+            let started = std::time::Instant::now();
+            let nodes = if request.seal {
+                wright_model::pipeline::PipelineNode::BUILD_AND_SEAL_CHAIN.to_vec()
+            } else {
+                wright_model::pipeline::PipelineNode::BUILD_ONLY_CHAIN.to_vec()
+            };
+            let mut viewport_guard = crate::util::progress::PipelineViewportGuard::begin(
+                vec![crate::util::progress::ViewportWaveSpec {
+                    plans: vec![crate::util::progress::ViewportPlanSpec {
+                        name: manifest.metadata.name.clone(),
+                        nodes,
+                        blocker: None,
+                        is_rebuild: false,
+                        is_cached: false,
+                    }],
+                }],
+                quiet,
+            );
             let foundry = Foundry::new(config.clone());
             let mut extra_env = HashMap::new();
             if request.mvp {
                 extra_env.insert("WRIGHT_BUILD_PHASE".to_string(), "mvp".to_string());
             }
-            foundry
+            if let Err(err) = foundry
                 .build(
                     &manifest,
                     plan_path,
@@ -188,8 +206,33 @@ pub async fn execute_build(
                         compile_lock: None,
                     },
                 )
-                .await?;
+                .await
+            {
+                let drilldown = crate::util::diagnostic::extract_stage_failure_drilldown(&err);
+                let failed_node = if drilldown.log_path.is_some()
+                    || matches!(
+                        err,
+                        WrightError::ForgeError(_)
+                            | WrightError::ScriptError(_)
+                            | WrightError::IsolationError(_)
+                    ) {
+                    wright_model::pipeline::PipelineNode::Build
+                } else {
+                    wright_model::pipeline::PipelineNode::Fetch
+                };
+                crate::util::progress::viewport_fail_plan(
+                    &manifest.metadata.name,
+                    failed_node,
+                    drilldown,
+                );
+                viewport_guard.finish_with_summary(started.elapsed());
+                return Err(err);
+            }
             if request.seal {
+                crate::util::progress::viewport_start_node(
+                    &manifest.metadata.name,
+                    wright_model::pipeline::PipelineNode::Seal,
+                );
                 crate::seal::package_manifest(
                     &manifest,
                     config,
@@ -198,7 +241,16 @@ pub async fn execute_build(
                 )
                 .await
                 .map_err(|e| WrightError::context(format!("seal {}", target), e))?;
+                crate::util::progress::viewport_finish_node(
+                    &manifest.metadata.name,
+                    wright_model::pipeline::PipelineNode::Seal,
+                );
             }
+            crate::util::progress::viewport_finish_plan(
+                &manifest.metadata.name,
+                wright_model::pipeline::PlanOutcome::Built,
+            );
+            viewport_guard.finish_with_summary(started.elapsed());
             return Ok(());
         }
     }

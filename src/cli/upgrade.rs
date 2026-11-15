@@ -84,10 +84,15 @@ pub struct UpgradeArgs {
     /// Do not inhibit reverse-dependency rebuilds even if physical ABI probe proves backward compatibility
     #[arg(long)]
     pub no_inhibit_rebuild: bool,
+
+    /// Proceed without interactive confirmation
+    #[arg(long, short = 'y')]
+    pub yes: bool,
 }
 
 #[cfg(with_handlers)]
 pub async fn run(args: UpgradeArgs, ctx: &Context<'_>) -> Result<()> {
+    use std::io::IsTerminal;
     let (part_store, _lock) = ctx.ensure_lock_and_part_store()?;
 
     // Cold upgrades purge shared caches, so they must also exclude ordinary
@@ -112,6 +117,7 @@ pub async fn run(args: UpgradeArgs, ctx: &Context<'_>) -> Result<()> {
         args.fresh,
         args.no_cache,
         args.dry_run,
+        args.yes || !std::io::stdin().is_terminal(),
         args.deps_depth,
         args.rdeps_depth,
         args.no_inhibit_rebuild,

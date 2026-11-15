@@ -52,6 +52,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use tracing::info;
+use wright_model::pipeline::{CausalOrigin, ResolutionGroup};
 use wright_model::version;
 use wright_plan::manifest::PlanManifest;
 use wright_registry::database::InstalledDb;
@@ -244,6 +245,54 @@ pub struct ResolvedBuildSet {
     pub names: Vec<String>,
     pub rebuild_reasons: HashMap<String, RebuildReason>,
     pub rebuild_triggers: HashMap<String, String>,
+    pub groups: HashMap<String, ResolutionGroup>,
+    pub causal_origins: HashMap<String, CausalOrigin>,
+    pub dfs_order: Vec<String>,
+}
+
+fn build_parent_chain(
+    start: &str,
+    parent_map: &HashMap<String, String>,
+    roots: &HashSet<String>,
+) -> Vec<String> {
+    let mut chain = Vec::new();
+    let mut visited = HashSet::new();
+    let mut cur = start;
+    loop {
+        if !visited.insert(cur.to_string()) {
+            break;
+        }
+        chain.push(cur.to_string());
+        if roots.contains(cur) {
+            break;
+        }
+        match parent_map.get(cur) {
+            Some(parent) => cur = parent.as_str(),
+            None => break,
+        }
+    }
+    chain.reverse();
+    chain
+}
+
+fn visit_dfs(
+    node: &str,
+    children_map: &HashMap<String, Vec<String>>,
+    retained: &HashSet<String>,
+    visited: &mut HashSet<String>,
+    out: &mut Vec<String>,
+) {
+    if !visited.insert(node.to_string()) {
+        return;
+    }
+    if retained.contains(node) {
+        out.push(node.to_string());
+    }
+    if let Some(children) = children_map.get(node) {
+        for child in children {
+            visit_dfs(child, children_map, retained, visited, out);
+        }
+    }
 }
 
 pub async fn resolve_build_set(
@@ -261,6 +310,16 @@ pub async fn resolve_build_set(
         ));
     }
 
+    let mut target_roots: Vec<String> = Vec::new();
+    let mut target_root_set: HashSet<String> = HashSet::new();
+    for path in &plans_to_build {
+        if let Ok(m) = PlanManifest::from_file(path)
+            && target_root_set.insert(m.metadata.name.clone())
+        {
+            target_roots.push(m.metadata.name);
+        }
+    }
+
     let plans_to_build: HashSet<PathBuf> = plans_to_build
         .into_iter()
         .filter_map(|p| p.canonicalize().ok().or(Some(p)))
@@ -269,10 +328,15 @@ pub async fn resolve_build_set(
     let mut plans_to_build = original_plans.clone();
     let mut rebuild_reasons = HashMap::new();
     let mut rebuild_triggers = HashMap::new();
-    for path in original_plans.iter() {
-        if let Ok(m) = PlanManifest::from_file(path) {
-            rebuild_reasons.insert(m.metadata.name, RebuildReason::Explicit);
-        }
+    let mut parent_map: HashMap<String, String> = HashMap::new();
+    let mut children_map: HashMap<String, Vec<String>> = HashMap::new();
+    let mut groups: HashMap<String, ResolutionGroup> = HashMap::new();
+    let mut causal_origins: HashMap<String, CausalOrigin> = HashMap::new();
+
+    for name in &target_roots {
+        rebuild_reasons.insert(name.clone(), RebuildReason::Explicit);
+        groups.insert(name.clone(), ResolutionGroup::Targets);
+        causal_origins.insert(name.clone(), CausalOrigin::Target);
     }
 
     let actual_deps_max = match opts.deps_depth {
@@ -308,6 +372,8 @@ pub async fn resolve_build_set(
                 &config.build.stable_toolchain,
                 &mut rebuild_reasons,
                 &mut rebuild_triggers,
+                &mut parent_map,
+                &mut children_map,
             )
             .await?;
             if dep_count > 0 {
@@ -320,6 +386,17 @@ pub async fn resolve_build_set(
                         "dependencies"
                     }
                 );
+            }
+            for (name, reason) in &rebuild_reasons {
+                if *reason == RebuildReason::Transitive && !groups.contains_key(name) {
+                    groups.insert(name.clone(), ResolutionGroup::Dependencies);
+                    let chain = parent_map
+                        .get(name)
+                        .or_else(|| rebuild_triggers.get(name))
+                        .map(|parent| build_parent_chain(parent, &parent_map, &target_root_set))
+                        .unwrap_or_default();
+                    causal_origins.insert(name.clone(), CausalOrigin::DependencyChain(chain));
+                }
             }
         }
 
@@ -373,6 +450,7 @@ pub async fn resolve_build_set(
                     installed_names.insert(plan.name);
                 }
             }
+            let forward_roots: HashSet<String> = groups.keys().cloned().collect();
             let expansion = expand_rebuild_deps(
                 &mut plans_to_build,
                 &index,
@@ -382,11 +460,32 @@ pub async fn resolve_build_set(
                 &config.build.stable_toolchain,
             )
             .await?;
-            for (k, v) in expansion.reasons {
-                rebuild_reasons.entry(k).or_insert(v);
+            for (k, v) in &expansion.triggers {
+                rebuild_triggers
+                    .entry(k.clone())
+                    .or_insert_with(|| v.clone());
+                children_map.entry(v.clone()).or_default().push(k.clone());
             }
-            for (k, v) in expansion.triggers {
-                rebuild_triggers.entry(k).or_insert(v);
+            for (k, v) in expansion.reasons {
+                rebuild_reasons.entry(k.clone()).or_insert(v);
+                if !groups.contains_key(&k) {
+                    groups.insert(k.clone(), ResolutionGroup::Dependents);
+                    let chain = rebuild_triggers
+                        .get(&k)
+                        .map(|trig| build_parent_chain(trig, &rebuild_triggers, &forward_roots))
+                        .unwrap_or_default();
+                    let direct = rebuild_triggers.get(&k).cloned().unwrap_or_default();
+                    let trigger_inlined =
+                        index.manifest_for(&direct).ok().flatten().is_some_and(|m| {
+                            m.metadata.abi_stability == wright_plan::manifest::AbiStability::Inlined
+                        });
+                    let origin = if trigger_inlined || !matches!(v, RebuildReason::LinkDependency) {
+                        CausalOrigin::InlinedInto(direct)
+                    } else {
+                        CausalOrigin::LinksChain(chain)
+                    };
+                    causal_origins.insert(k, origin);
+                }
             }
         }
     }
@@ -404,10 +503,41 @@ pub async fn resolve_build_set(
         })
         .collect::<Result<Vec<String>>>()?;
 
+    let retained_set: HashSet<String> = names.iter().cloned().collect();
+    let mut visited = HashSet::new();
+    let mut dfs_order = Vec::new();
+    for root in &target_roots {
+        visit_dfs(
+            root,
+            &children_map,
+            &retained_set,
+            &mut visited,
+            &mut dfs_order,
+        );
+    }
+    let mut remaining: Vec<String> = names
+        .iter()
+        .filter(|n| !visited.contains(*n))
+        .cloned()
+        .collect();
+    remaining.sort();
+    for rem in remaining {
+        visit_dfs(
+            &rem,
+            &children_map,
+            &retained_set,
+            &mut visited,
+            &mut dfs_order,
+        );
+    }
+
     Ok(ResolvedBuildSet {
         names,
         rebuild_reasons,
         rebuild_triggers,
+        groups,
+        causal_origins,
+        dfs_order,
     })
 }
 
@@ -793,7 +923,7 @@ fn lint_static_plan_diagnostics(plans: &std::collections::HashSet<std::path::Pat
                     total_warnings += 1;
                     crate::outln!("  [{}] {}: {}", diag.code, diag.level, diag.message);
                     if let Some(ref help) = diag.help {
-                        crate::outln!("     └─ help: {}", help);
+                        crate::outln!("    help  {}", help);
                     }
                 }
             }
