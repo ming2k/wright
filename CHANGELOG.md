@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [5.8.7] - 2026-11-15
+
 ### Added
 - **Three-phase pipeline viewport (`Resolving dependencies`, `Executing`, `Summary`) (ADR-0061).** `wright install`, `wright upgrade`, and `wright build` now present a structured three-phase workflow:
   - **`Resolving dependencies`** groups plans into `Targets`, `Dependencies`, and `Dependents` in DFS topological order, displays causal provenance (`from <chain>`, `links <chain>`, `inlined into <parent>`, `forced`), truncates deep hop chains beyond 3 hops (`a -> b -> ... -> z`), and uses ellipsis version transitions (`22.1.2-1 -> ...3-1`).
