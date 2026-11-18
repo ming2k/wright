@@ -1504,10 +1504,12 @@ mod tests {
             false,
         );
 
-        // openssl finished
-        vp.find_plan_mut("openssl")
-            .unwrap()
-            .finish_plan(PlanOutcome::Built, now + Duration::from_secs(42));
+        // openssl finished: start its chain 42s before the render clock so
+        // `finish_plan` accumulates a real duration instead of saturating a
+        // future timestamp to zero.
+        let openssl = vp.find_plan_mut("openssl").unwrap();
+        openssl.start_node(PipelineNode::Fetch, now - Duration::from_secs(42));
+        openssl.finish_plan(PlanOutcome::Built, now);
         // nghttp2 in build -> compile
         let ng = vp.find_plan_mut("nghttp2").unwrap();
         ng.nodes[0].1 = NodeStatus::Completed {

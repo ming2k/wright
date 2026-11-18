@@ -12,6 +12,7 @@ execution without exposing additional commands to users. See
 |-------------|------|
 | `wright build` | build plan outputs and maintain archives in `parts_dir` |
 | `wright merge`, `wright upgrade`, `wright install`, `wright launch`, other system subcommands | apply locally available parts to a target root (the live system or a fresh one) |
+| `wright image` | package a launched root as squashfs or a hybrid BIOS/UEFI ISO |
 
 ## Data Flow
 
@@ -98,6 +99,8 @@ Detailed database schemas and their roles are documented in [Database Design](..
 | `.wright.tar.zst` | `wright package`, `wright install` (Seal) | `wright merge`, `wright upgrade`, `wright install` |
 | `store/<hash>-<name>.part` | `wright install` (post-seal) | `wright install` (pre-build cache check) |
 | `wright.db` | `wright` | `wright`, `wright resolve`, `wright build`, `wright install` |
+| `system.toml` | `wright launch` | `wright image`, user inspection |
+| image manifest | `wright image` | user inspection, release verification |
 
 For recovery from interrupted deliveries, see [Delivery Recovery](delivery-recovery.md).
 For build sandboxing, see [Isolation Model](isolation-model.md).

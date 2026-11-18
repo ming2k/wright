@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-use crate::error::{Result, WrightError};
+use crate::error::{Diagnostic, Result, WrightError};
 
 use crate::config::GlobalConfig;
 use crate::identify::Identifier;
@@ -60,10 +60,11 @@ async fn resolve_store_archive(
                     .map(|plan| format!("{}:{}", plan, name))
                     .collect::<Vec<_>>()
                     .join(", ");
-                return Err(WrightError::AmbiguousTarget(format!(
-                    "'{}' matches part archives from multiple plans; use one of: {}",
-                    name, forms
-                )));
+                return Err(WrightError::diagnostic(
+                    Diagnostic::new(format!("ambiguous target '{name}'"))
+                        .note("matches part archives from multiple plans")
+                        .help(format!("use one of: {forms}")),
+                ));
             }
             let latest = pick_latest(&all).expect("at least one candidate");
             Ok(Some((latest.path.clone(), latest.name.clone())))
@@ -170,10 +171,6 @@ pub async fn execute_merge(
         }
     }
 
-    let db = InstalledDb::open(db_path, Some(&crate::ledger::dir(_config, Some(db_path))))
-        .await
-        .map_err(|e| WrightError::context("open database", e))?;
-
     // ── Resolution phase (read-only) ────────────────────────────────
     // Turn every argument into a concrete archive path. `explicit` records
     // which part names the user asked for directly.
@@ -220,6 +217,9 @@ pub async fn execute_merge(
     }
 
     // ── Deploy phase ────────────────────────────────────────────────
+    let db = InstalledDb::open(db_path, Some(&crate::ledger::dir(_config, Some(db_path))))
+        .await
+        .map_err(|e| WrightError::context("open database", e))?;
     let command_str = format!("merge {}", targets.join(" "));
     let tx_id = wright_registry::delivery::begin_delivery(&db, &command_str).await?;
     let session = SessionContext {
@@ -347,11 +347,13 @@ mod tests {
         let err = resolve_store_archive(&store, &Identifier::parse("prism").unwrap())
             .await
             .unwrap_err();
-        let WrightError::AmbiguousTarget(msg) = err else {
-            panic!("expected ambiguous target, got: {}", err);
+        let WrightError::Diagnostic(diagnostic) = err else {
+            panic!("expected a structured diagnostic, got: {}", err);
         };
-        assert!(msg.contains("optics:prism"), "message names form: {}", msg);
-        assert!(msg.contains("prism:prism"), "message names form: {}", msg);
+        assert_eq!(diagnostic.diagnostic.headline, "ambiguous target 'prism'");
+        let help = diagnostic.diagnostic.help.as_deref().unwrap_or_default();
+        assert!(help.contains("optics:prism"), "help names form: {help}");
+        assert!(help.contains("prism:prism"), "help names form: {help}");
     }
 
     #[tokio::test]

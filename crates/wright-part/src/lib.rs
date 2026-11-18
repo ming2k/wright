@@ -10,6 +10,7 @@ pub mod folio;
 pub mod platform;
 pub mod soname;
 pub mod store;
+pub mod system;
 
 pub mod version {
     pub use wright_model::version::*;

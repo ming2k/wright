@@ -219,15 +219,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn check_rejects_ambiguous_bare_name() {
+    async fn check_rejects_cross_plan_ambiguous_bare_name() {
         let db = test_db().await;
-        add_plan(&db, "gcc", &["gcc", "libstdc++"]).await;
+        add_plan(&db, "a", &["x"]).await;
+        add_plan(&db, "x", &["y"]).await;
 
-        let err = execute_check(&db, Path::new("/"), Some("gcc"), false, false, true, false)
+        let err = execute_check(&db, Path::new("/"), Some("x"), false, false, true, false)
             .await
             .unwrap_err();
         assert!(
-            matches!(err, WrightError::AmbiguousTarget(_)),
+            err.to_string().starts_with("ambiguous target 'x'"),
             "expected ambiguous target, got: {}",
             err
         );

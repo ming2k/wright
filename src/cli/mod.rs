@@ -6,6 +6,7 @@ pub mod doctor;
 pub mod files;
 pub mod graph;
 pub mod history;
+pub mod image;
 pub mod install;
 pub mod launch;
 pub mod lint;
@@ -21,6 +22,8 @@ pub mod storage;
 pub mod upgrade;
 
 use clap::{ArgAction, Parser, Subcommand};
+#[cfg(with_handlers)]
+use std::borrow::Cow;
 #[cfg(with_handlers)]
 use std::path::Path;
 use std::path::PathBuf;
@@ -161,8 +164,12 @@ pub enum BuildCommands {
     #[command(display_order = 23)]
     Launch(launch::LaunchArgs),
 
-    /// Verify plan syntax and logical integrity
+    /// Package a launched root into a squashfs or live ISO
     #[command(display_order = 24)]
+    Image(image::ImageArgs),
+
+    /// Verify plan syntax and logical integrity
+    #[command(display_order = 25)]
     Lint(lint::LintArgs),
 }
 
@@ -177,11 +184,23 @@ pub enum MaintenanceCommands {
     Clean(clean::CleanArgs),
 }
 
+/// How a `--root` target's configuration relates to the host.
+#[cfg(with_handlers)]
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+enum RootMode {
+    /// The target is a self-contained system: read plans, folios, executors,
+    /// caches, logs, and the registry from the target root.
+    Target,
+    /// Keep the host configuration unchanged. `wright launch` derives every
+    /// target path itself; this mode is only used at the default root.
+    Host,
+}
+
 /// Build a Context for a command that has a `--root` option.
 ///
 /// `recover` runs crash recovery, which mutates the database. It is `true`
-/// only for System-class commands; Read- and Local-class commands pass
-/// `false` (ADR-0044, `[INV-PRIV-03]`).
+/// only for mutating System-class commands that are not dry runs; Read- and
+/// Local-class commands pass `false` (ADR-0044, `[INV-PRIV-03]`).
 #[cfg(with_handlers)]
 async fn ctx_with_root<'a>(
     root: Option<PathBuf>,
@@ -190,25 +209,42 @@ async fn ctx_with_root<'a>(
     verbose: u8,
     quiet: bool,
     recover: bool,
+    mode: RootMode,
 ) -> Context<'a> {
     let root_dir = root.unwrap_or_else(|| PathBuf::from("/"));
     let db_path = resolve_db(Some(&root_dir), top_db, config);
     if recover {
         crash_recover(&db_path, config, &root_dir).await;
     }
-    Context {
-        config,
-        db_path,
-        root_dir,
-        verbose,
-        quiet,
+
+    let effective = if root_dir == Path::new("/") {
+        Cow::Borrowed(config)
+    } else {
+        match mode {
+            RootMode::Target => Cow::Owned(config.rooted_for_target(&root_dir)),
+            RootMode::Host => Cow::Borrowed(config),
+        }
+    };
+    // An explicit `--db` wins over the root-derived registry path. Keep the
+    // effective configuration and the context in agreement.
+    let effective = match effective {
+        Cow::Owned(mut config) => {
+            config.general.db_path = db_path.clone();
+            Cow::Owned(config)
+        }
+        borrowed => borrowed,
+    };
+
+    match effective {
+        Cow::Borrowed(config) => Context::new_borrowed(config, db_path, root_dir, verbose, quiet),
+        Cow::Owned(config) => Context::new_owned(config, db_path, root_dir, verbose, quiet),
     }
 }
 
 /// Build a Context for a command that operates against the default root.
 ///
 /// `recover` has the same meaning as in [`ctx_with_root`]: `true` only for
-/// System-class commands.
+/// mutating System-class commands.
 #[cfg(with_handlers)]
 async fn ctx_default<'a>(
     top_db: Option<PathBuf>,
@@ -221,8 +257,13 @@ async fn ctx_default<'a>(
     if recover {
         crash_recover(&db_path, config, Path::new("/")).await;
     }
+    let effective = if db_path == config.general.db_path {
+        Cow::Borrowed(config)
+    } else {
+        Cow::Owned(config.with_db_path(&db_path))
+    };
     Context {
-        config,
+        config: effective,
         db_path,
         root_dir: PathBuf::from("/"),
         verbose,
@@ -239,41 +280,126 @@ pub async fn dispatch(cli: Cli, config: &GlobalConfig) -> Result<()> {
     match cli.command {
         // ── System Management ───────────────────────────────────────
         Commands::System(SystemCommands::Install(mut args)) => {
-            let ctx = ctx_with_root(args.root.take(), top_db, config, verbose, quiet, true).await;
+            let recover = !args.dry_run;
+            let ctx = ctx_with_root(
+                args.root.take(),
+                top_db,
+                config,
+                verbose,
+                quiet,
+                recover,
+                RootMode::Host,
+            )
+            .await;
             install::run(args, &ctx).await
         }
         Commands::System(SystemCommands::Upgrade(mut args)) => {
-            let ctx = ctx_with_root(args.root.take(), top_db, config, verbose, quiet, true).await;
+            let recover = !args.dry_run;
+            let ctx = ctx_with_root(
+                args.root.take(),
+                top_db,
+                config,
+                verbose,
+                quiet,
+                recover,
+                RootMode::Host,
+            )
+            .await;
             upgrade::run(args, &ctx).await
         }
         Commands::System(SystemCommands::Remove(mut args)) => {
-            let ctx = ctx_with_root(args.root.take(), top_db, config, verbose, quiet, true).await;
+            let recover = !args.dry_run;
+            let ctx = ctx_with_root(
+                args.root.take(),
+                top_db,
+                config,
+                verbose,
+                quiet,
+                recover,
+                RootMode::Host,
+            )
+            .await;
             remove::run(args, &ctx).await
         }
         Commands::System(SystemCommands::Merge(mut args)) => {
-            let ctx = ctx_with_root(args.root.take(), top_db, config, verbose, quiet, true).await;
+            let recover = !args.dry_run;
+            let ctx = ctx_with_root(
+                args.root.take(),
+                top_db,
+                config,
+                verbose,
+                quiet,
+                recover,
+                RootMode::Host,
+            )
+            .await;
             merge::run(args, &ctx).await
         }
         Commands::System(SystemCommands::Provide(mut args)) => {
-            let ctx = ctx_with_root(args.root.take(), top_db, config, verbose, quiet, true).await;
+            let ctx = ctx_with_root(
+                args.root.take(),
+                top_db,
+                config,
+                verbose,
+                quiet,
+                true,
+                RootMode::Host,
+            )
+            .await;
             provide::run(args, &ctx).await
         }
 
         // ── Query & Inspection (Read class: no recovery, read-only DB) ──
         Commands::Query(QueryCommands::List(mut args)) => {
-            let ctx = ctx_with_root(args.root.take(), top_db, config, verbose, quiet, false).await;
+            let ctx = ctx_with_root(
+                args.root.take(),
+                top_db,
+                config,
+                verbose,
+                quiet,
+                false,
+                RootMode::Target,
+            )
+            .await;
             list::run(args, &ctx).await
         }
         Commands::Query(QueryCommands::Files(mut args)) => {
-            let ctx = ctx_with_root(args.root.take(), top_db, config, verbose, quiet, false).await;
+            let ctx = ctx_with_root(
+                args.root.take(),
+                top_db,
+                config,
+                verbose,
+                quiet,
+                false,
+                RootMode::Target,
+            )
+            .await;
             files::run(args, &ctx).await
         }
         Commands::Query(QueryCommands::Owner(mut args)) => {
-            let ctx = ctx_with_root(args.root.take(), top_db, config, verbose, quiet, false).await;
+            let ctx = ctx_with_root(
+                args.root.take(),
+                top_db,
+                config,
+                verbose,
+                quiet,
+                false,
+                RootMode::Target,
+            )
+            .await;
             owner::run(args, &ctx).await
         }
         Commands::Query(QueryCommands::Check(mut args)) => {
-            let ctx = ctx_with_root(args.root.take(), top_db, config, verbose, quiet, false).await;
+            let ctx = ctx_with_root(
+                args.root.take(),
+                top_db,
+                config,
+                verbose,
+                quiet,
+                false,
+                RootMode::Target,
+            )
+            .await;
             check::run(args, &ctx).await
         }
         Commands::Query(QueryCommands::Doctor(mut args)) => {
@@ -285,16 +411,35 @@ pub async fn dispatch(cli: Cli, config: &GlobalConfig) -> Result<()> {
                 verbose,
                 quiet,
                 is_mutating,
+                RootMode::Target,
             )
             .await;
             doctor::run(args, &ctx).await
         }
         Commands::Query(QueryCommands::History(mut args)) => {
-            let ctx = ctx_with_root(args.root.take(), top_db, config, verbose, quiet, false).await;
+            let ctx = ctx_with_root(
+                args.root.take(),
+                top_db,
+                config,
+                verbose,
+                quiet,
+                false,
+                RootMode::Target,
+            )
+            .await;
             history::run(args, &ctx).await
         }
         Commands::Query(QueryCommands::Plan(mut args)) => {
-            let ctx = ctx_with_root(args.root.take(), top_db, config, verbose, quiet, false).await;
+            let ctx = ctx_with_root(
+                args.root.take(),
+                top_db,
+                config,
+                verbose,
+                quiet,
+                false,
+                RootMode::Target,
+            )
+            .await;
             plan::run(args, &ctx).await
         }
         Commands::Query(QueryCommands::Graph(args)) => {
@@ -315,8 +460,22 @@ pub async fn dispatch(cli: Cli, config: &GlobalConfig) -> Result<()> {
             let ctx = ctx_default(top_db, config, verbose, quiet, false).await;
             package::run(args, &ctx).await
         }
+        Commands::Build(BuildCommands::Image(args)) => image::run(args).await,
         Commands::Build(BuildCommands::Launch(mut args)) => {
-            let ctx = ctx_with_root(args.root.take(), top_db, config, verbose, quiet, true).await;
+            // Validation and crash recovery happen inside execute_launch after
+            // the target has passed the mount-point/non-empty/space checks.
+            // Opening the registry in dispatch would create state for an
+            // invalid target before launch can reject it.
+            let ctx = ctx_with_root(
+                args.root.take(),
+                top_db,
+                config,
+                verbose,
+                quiet,
+                false,
+                RootMode::Host,
+            )
+            .await;
             launch::run(args, &ctx).await
         }
         Commands::Build(BuildCommands::Lint(args)) => lint::run(args, config).await,
@@ -567,6 +726,28 @@ mod tests {
         };
         assert!(args.fresh);
         assert!(!args.force);
+    }
+
+    #[test]
+    fn image_flags_parse() {
+        let cli = Cli::try_parse_from([
+            "wright",
+            "image",
+            "--root",
+            "/mnt/staging",
+            "--output",
+            "rescue.iso",
+            "--format",
+            "iso",
+            "--label",
+            "RESCUE",
+        ])
+        .unwrap();
+        let Commands::Build(crate::cli::BuildCommands::Image(args)) = cli.command else {
+            panic!("expected image command");
+        };
+        assert_eq!(args.label, "RESCUE");
+        assert_eq!(args.format, crate::cli::image::ImageFormatArg::Iso);
     }
 
     #[test]

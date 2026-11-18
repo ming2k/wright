@@ -57,5 +57,8 @@ wright-resolve = { path = "../wright-resolve" }
 wright-sandbox = { path = "../wright-sandbox" }
 wright-scheduler = { path = "../wright-scheduler" }
 
+[dev-dependencies]
+proptest = "1"
+
 [lints]
 workspace = true

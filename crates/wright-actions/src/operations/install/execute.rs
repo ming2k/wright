@@ -22,7 +22,7 @@ use wright_part::abi::{
 use wright_part::folio;
 use wright_part::store::{LocalPartStore, ResolvedPartVersioned};
 use wright_plan::manifest::{AbiStability, OutputConfig, PlanManifest};
-use wright_registry::database::{InstalledDb, SessionContext};
+use wright_registry::database::{InstalledDb, ReadOnlyDb, SessionContext};
 
 use super::fingerprints::PlanFingerprints;
 use super::request::InstallRequest;
@@ -34,7 +34,9 @@ use crate::util::progress::{
     viewport_set_cached, viewport_start_node,
 };
 use crate::util::timing::WorkflowTiming;
-use wright_model::pipeline::{CausalOrigin, PipelineNode, PlanOutcome, ResolutionGroup};
+use wright_model::pipeline::{
+    CausalOrigin, InstallRoute, PipelineNode, PlanOutcome, ResolutionGroup,
+};
 
 /// Extract the pre-update ABI of an installed plan from its currently deployed files.
 async fn snapshot_installed_plan_abi(
@@ -229,6 +231,7 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
         assume_yes,
         resolved_build_set,
         inhibit_rebuild,
+        reject_outdated_targets,
     } = request;
 
     if targets.is_empty() {
@@ -249,7 +252,12 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
     }
     let targets = expansion.plans;
 
-    register_folio_assumptions(config, db_path, &expansion.provides).await?;
+    // A dry run must not create or migrate the registry. The assumptions are
+    // part of the predicted state, but writing them here would turn a preview
+    // into a mutation before the dry-run branch is reached.
+    if !dry_run {
+        register_folio_assumptions(config, db_path, &expansion.provides).await?;
+    }
 
     let (target_policies, dep_policies) = if match_policies.is_empty() {
         let dep_pol = if let Some(dp) = dep_match_policies {
@@ -289,10 +297,14 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
         build_opts.clean = true;
     }
 
+    if resolved_build_set.is_none() && reject_outdated_targets && db_path.exists() {
+        validate_install_targets(&targets, config, db_path).await?;
+    }
+
     let resolved_set = if let Some(rbs) = resolved_build_set {
         rbs
     } else {
-        resolve_build_set(config, targets.clone(), resolve_opts.clone())
+        resolve_build_set(config, db_path, targets.clone(), resolve_opts.clone())
             .await
             .map_err(|e| WrightError::context("failed to resolve build set", e))?
     };
@@ -327,6 +339,22 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
 
     resolve_step.success();
 
+    // Resolve each plan's install route before the confirmation prompt so the
+    // `Resolving dependencies` table can show `cached` vs `source` (ADR-0062).
+    // The fingerprints are reused by the execution phase. A cold build defers
+    // them until after its purge (ADR-0057), so every plan reports `source`.
+    let foundry = Arc::new(Foundry::new(config.clone()));
+    let build_cache = BuildCache::new(config.general.store_dir.clone());
+    let precomputed_fps = if no_cache {
+        None
+    } else {
+        Some(PlanFingerprints::compute(&plan, &foundry)?)
+    };
+    let display_cached: HashSet<String> = match (&precomputed_fps, force || no_cache) {
+        (Some(fps), false) => compute_cas_hits(&plan, fps, &build_cache),
+        _ => HashSet::new(),
+    };
+
     // ── Stage 1: Resolving dependencies ─────────────────────────────
     // Show the resolved change set grouped into Targets / Dependencies /
     // Dependents. The confirmation prompt is interactive-only; `--yes` and
@@ -340,6 +368,7 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
             &resolved_dfs_order,
             &rebuild_reasons,
             &rebuild_triggers,
+            &display_cached,
             db_path,
         )
         .await
@@ -445,7 +474,6 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
     let prepare_step = timing.step("prepare");
 
     let plan = Arc::new(plan);
-    let foundry = Arc::new(Foundry::new(config.clone()));
     let resources = resolve::summarize_build_resources(config);
     // configure_lock = 1 permit (serializes autotools-style configure scripts).
     // compile_lock   = total_cpus permits; each compile stage takes N permits
@@ -509,8 +537,12 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
     };
 
     // ── Compute plan fingerprints & CAS resolution ──────────────────
-    let plan_fps = PlanFingerprints::compute(&plan, &foundry)?;
-    let build_cache = BuildCache::new(config.general.store_dir.clone());
+    // Reuse the fingerprints computed for the resolution table. A cold build
+    // could not compute them until after its purge (ADR-0057).
+    let plan_fps = match precomputed_fps {
+        Some(fps) => fps,
+        None => PlanFingerprints::compute(&plan, &foundry)?,
+    };
 
     // Pre-compute every part name that will be deployed across all batches,
     // so that per-batch runtime-dependency checks can distinguish "scheduled
@@ -534,34 +566,13 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
 
     // Pre-compute CAS hits across all waves so pending waves can display
     // `cached, waiting on <blocker>` immediately and skip source pre-fetching.
-    let mut all_cas_hit_tasks: HashSet<String> = HashSet::new();
-    if !force && !no_cache {
-        for batch in plan.batches() {
-            for task in batch {
-                let base = BuildExecutionPlan::task_base_name(task);
-                if plan_fps.is_volatile(base) {
-                    continue;
-                }
-                if let Some(manifest) = plan
-                    .plan_path_for_task(task)
-                    .and_then(|p| PlanManifest::from_file(p).ok())
-                    && let Some(fp_key) = plan_fps.get(task)
-                {
-                    let part_names = manifest_part_names(&manifest);
-                    let all_in_cas = !part_names.is_empty()
-                        && part_names.iter().all(|pn| {
-                            build_cache.resolve(pn, fp_key).is_some_and(|path| {
-                                cas_entry_matches_manifest(&path, &manifest, pn)
-                            })
-                        });
-                    if all_in_cas {
-                        all_cas_hit_tasks.insert(task.clone());
-                        all_cas_hit_tasks.insert(base.to_string());
-                    }
-                }
-            }
-        }
-    }
+    // Recompute after crash recovery so the viewport agrees with what the
+    // per-batch restore check will actually find.
+    let all_cas_hit_tasks = if force || no_cache {
+        HashSet::new()
+    } else {
+        compute_cas_hits(&plan, &plan_fps, &build_cache)
+    };
 
     prepare_step.success();
 
@@ -1396,6 +1407,43 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
     Ok(())
 }
 
+/// Resolve which tasks have every sealed output already present in the
+/// content-addressed store. A task is a hit only when all of its part names
+/// resolve under the same closure fingerprint and match the manifest.
+fn compute_cas_hits(
+    plan: &BuildExecutionPlan,
+    plan_fps: &PlanFingerprints,
+    build_cache: &BuildCache,
+) -> HashSet<String> {
+    let mut hits = HashSet::new();
+    for batch in plan.batches() {
+        for task in batch {
+            let base = BuildExecutionPlan::task_base_name(task);
+            if plan_fps.is_volatile(base) {
+                continue;
+            }
+            if let Some(manifest) = plan
+                .plan_path_for_task(task)
+                .and_then(|p| PlanManifest::from_file(p).ok())
+                && let Some(fp_key) = plan_fps.get(task)
+            {
+                let part_names = manifest_part_names(&manifest);
+                let all_in_cas = !part_names.is_empty()
+                    && part_names.iter().all(|pn| {
+                        build_cache
+                            .resolve(pn, fp_key)
+                            .is_some_and(|path| cas_entry_matches_manifest(&path, &manifest, pn))
+                    });
+                if all_in_cas {
+                    hits.insert(task.clone());
+                    hits.insert(base.to_string());
+                }
+            }
+        }
+    }
+    hits
+}
+
 /// Build the per-wave specifications for the `Executing` viewport, including
 /// cached status and the primary upstream blocker for each plan in waves > 0.
 fn build_viewport_wave_specs(
@@ -1500,6 +1548,7 @@ async fn build_resolution_rows(
     resolved_dfs_order: &[String],
     rebuild_reasons: &HashMap<String, crate::resolve::RebuildReason>,
     rebuild_triggers: &HashMap<String, String>,
+    cached_tasks: &HashSet<String>,
     db_path: &Path,
 ) -> Vec<ResolutionRow> {
     let old_db = wright_registry::database::ReadOnlyDb::open_read_only(db_path)
@@ -1590,9 +1639,14 @@ async fn build_resolution_rows(
 
         rows.push(ResolutionRow::new(
             group,
-            base,
+            base.clone(),
             old_version.as_deref(),
             &new_version,
+            if cached_tasks.contains(&base) {
+                InstallRoute::Cached
+            } else {
+                InstallRoute::Source
+            },
             origin,
         ));
     }
@@ -1624,4 +1678,72 @@ pub(crate) fn manifest_part_names(manifest: &PlanManifest) -> Vec<String> {
         Some(OutputConfig::Multi(ref parts)) => parts.iter().map(|(n, _)| n.clone()).collect(),
         _ => vec![manifest.metadata.name.clone()],
     }
+}
+
+fn format_plan_triple(epoch: i64, version: &str, release: i64) -> String {
+    if epoch > 0 {
+        format!("{epoch}:{version}-{release}")
+    } else {
+        format!("{version}-{release}")
+    }
+}
+
+/// Reject targets that are already installed and outdated so `wright install`
+/// never silently performs an unguarded upgrade (ADR-0065).
+async fn validate_install_targets(
+    targets: &[String],
+    config: &GlobalConfig,
+    db_path: &Path,
+) -> Result<()> {
+    let db = ReadOnlyDb::open_read_only(db_path)
+        .await
+        .map_err(|e| WrightError::context("open database", e))?;
+
+    let plan_dirs = resolve::plan_search_dirs(config);
+    let index = wright_plan::discovery::PlanIndex::discover(&plan_dirs)?;
+    let plan_paths = crate::resolve::resolve_targets(targets, &index, &plan_dirs)
+        .map_err(|e| WrightError::context("failed to resolve install targets", e))?;
+
+    let mut outdated = Vec::new();
+    for plan_path in plan_paths {
+        let manifest = PlanManifest::from_file(&plan_path).map_err(|e| {
+            WrightError::context(format!("failed to parse plan {}", plan_path.display()), e)
+        })?;
+        let Some(plan) = db.get_plan(&manifest.metadata.name).await? else {
+            continue;
+        };
+        if crate::operations::upgrade::plan_is_outdated(&db, &manifest, &plan).await? {
+            let installed = format_plan_triple(plan.epoch, &plan.version, plan.release);
+            let available = format_plan_triple(
+                manifest.metadata.epoch as i64,
+                manifest.metadata.version.as_deref().unwrap_or(""),
+                manifest.metadata.release as i64,
+            );
+            let detail = if installed == available {
+                format!("installed {installed}, plan or source changed")
+            } else {
+                format!("{installed} -> {available}")
+            };
+            outdated.push((manifest.metadata.name, detail));
+        }
+    }
+
+    if outdated.is_empty() {
+        return Ok(());
+    }
+
+    if outdated.len() == 1 {
+        let (name, detail) = &outdated[0];
+        return Err(WrightError::ValidationError(format!(
+            "plan '{name}' is already installed and outdated ({detail}; use 'wright upgrade {name}' to update it)"
+        )));
+    }
+
+    let names: Vec<&str> = outdated.iter().map(|(n, _)| n.as_str()).collect();
+    let summary: Vec<String> = outdated.iter().map(|(n, d)| format!("{n} ({d})")).collect();
+    Err(WrightError::ValidationError(format!(
+        "the following plans are already installed and outdated: {}; use 'wright upgrade {}' to update them",
+        summary.join(", "),
+        names.join(" ")
+    )))
 }

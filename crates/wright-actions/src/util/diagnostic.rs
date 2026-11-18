@@ -11,7 +11,10 @@ use std::path::{Path, PathBuf};
 use wright_model::diagnostic::Diagnostic;
 
 use crate::error::{BatchFailures, DiagnosticError, WrightError};
-use crate::util::logging::{ANSI_BOLD, ANSI_DIM, format_error_raw, style, suppress_cli_output};
+use crate::util::logging::{
+    ANSI_BOLD, ANSI_DIM, color_enabled, format_error_raw_with, style_padded_with, style_with,
+    suppress_cli_output, wrap_words,
+};
 use crate::util::progress;
 use crate::util::term;
 
@@ -45,16 +48,65 @@ pub fn extract_stage_failure_drilldown(err: &(dyn Error + 'static)) -> StageFail
     }
 }
 
+/// Width and colour decisions for one diagnostic render.
+///
+/// Rendering must not read process-global TTY/colour state when the result is
+/// asserted in tests: a piped test harness and an interactive terminal take
+/// different paths. The public entry points build [`RenderOptions::terminal`];
+/// tests pin both fields.
+#[derive(Clone, Copy, Debug)]
+struct RenderOptions {
+    /// `Some(width)` bounds every row to that many visible cells; `None` is
+    /// unbounded (non-TTY output).
+    width: Option<usize>,
+    color: bool,
+}
+
+impl RenderOptions {
+    fn terminal() -> Self {
+        Self {
+            width: term::is_stderr_tty().then(term::safe_terminal_width),
+            color: color_enabled(),
+        }
+    }
+
+    #[cfg(test)]
+    fn fixed(width: Option<usize>, color: bool) -> Self {
+        Self { width, color }
+    }
+
+    /// Reserve `indent` columns for a caller that prefixes every row.
+    fn narrowed(self, indent: usize) -> Self {
+        Self {
+            width: self.width.map(|width| width.saturating_sub(indent).max(1)),
+            color: self.color,
+        }
+    }
+}
+
 /// Render a fatal error chain. A [`DiagnosticError`] anywhere in the chain
 /// contributes its typed location, notes, log, and help; the chain's first
 /// message remains the headline.
 pub fn format_failure_report(err: &(dyn Error + 'static), log_path: &Path) -> Vec<String> {
-    truncate_report(format_failure_report_body(err, log_path))
+    let options = RenderOptions::terminal();
+    format_failure_report_with(err, log_path, options)
 }
 
-fn format_failure_report_body(err: &(dyn Error + 'static), log_path: &Path) -> Vec<String> {
+fn format_failure_report_with(
+    err: &(dyn Error + 'static),
+    log_path: &Path,
+    options: RenderOptions,
+) -> Vec<String> {
+    fit_report(format_failure_report_body(err, log_path, options), options)
+}
+
+fn format_failure_report_body(
+    err: &(dyn Error + 'static),
+    log_path: &Path,
+    options: RenderOptions,
+) -> Vec<String> {
     let diagnostic = diagnostic_from_error(err);
-    format_diagnostic_body(&diagnostic, Some(log_path))
+    format_diagnostic_body(&diagnostic, Some(log_path), options)
 }
 
 /// Render the settlement report for a batch with more than one failed task.
@@ -62,38 +114,116 @@ fn format_failure_report_body(err: &(dyn Error + 'static), log_path: &Path) -> V
 /// Each task keeps its own typed block, including location, notes, log tail,
 /// and help, indented cleanly under the task headline without gutter symbols.
 pub fn format_batch_failure_report(failures: &BatchFailures, log_path: &Path) -> Vec<String> {
-    truncate_report(format_batch_failure_report_body(failures, log_path))
+    let options = RenderOptions::terminal();
+    fit_report(
+        format_batch_failure_report_body(failures, log_path, options),
+        options,
+    )
 }
 
-fn format_batch_failure_report_body(failures: &BatchFailures, log_path: &Path) -> Vec<String> {
-    let mut lines = vec![format_error_raw(&failures.to_string())];
+fn format_batch_failure_report_body(
+    failures: &BatchFailures,
+    log_path: &Path,
+    options: RenderOptions,
+) -> Vec<String> {
+    let mut lines = vec![format_error_raw_with(&failures.to_string(), options.color)];
 
     for failure in &failures.failures {
         lines.push(format!(
             "  {}",
-            style(&term::sanitize_single_line(&failure.headline()), ANSI_BOLD)
+            style_with(
+                &term::sanitize_single_line(&failure.headline()),
+                ANSI_BOLD,
+                options.color
+            )
         ));
         let task = diagnostic_from_error(&failure.error);
-        for line in format_diagnostic_body(&task, None) {
+        for line in format_diagnostic_body(&task, None, options.narrowed(4)) {
             lines.push(format!("    {line}"));
         }
     }
 
-    lines.push(format!(
-        "  {:<10}see {} for the full trace.",
-        style("help", ANSI_DIM),
-        term::sanitize_single_line(&crate::util::compact_path(&log_path.display().to_string()))
-    ));
+    push_labeled(
+        &mut lines,
+        "help",
+        &format!(
+            "see {} for the full trace.",
+            term::sanitize_single_line(&crate::util::compact_path(&log_path.display().to_string()))
+        ),
+        options,
+    );
     lines
+}
+
+/// Width of the dim key column in a gutterless diagnostic row.
+const LABEL_WIDTH: usize = 10;
+
+/// Render a dim key padded to [`LABEL_WIDTH`] *before* styling.
+///
+/// Padding after styling would count the ANSI escape bytes as visible width,
+/// so `{:<10}` would add no spaces and the value would run into the key
+/// (`helpsee …`).
+fn label(text: &str, color: bool) -> String {
+    style_padded_with(text, LABEL_WIDTH, ANSI_DIM, color)
+}
+
+/// Push one `key  value` row, wrapping the value at the render width.
+///
+/// Continuation lines align under the value column. Values are sanitized
+/// plain text, so wrapping never splits an ANSI escape sequence.
+fn push_labeled(lines: &mut Vec<String>, key: &str, value: &str, options: RenderOptions) {
+    let Some(width) = options.width else {
+        lines.push(format!("  {}{}", label(key, options.color), value));
+        return;
+    };
+
+    let budget = width.saturating_sub(2 + LABEL_WIDTH).max(1);
+    for (index, chunk) in wrap_value(value, budget).into_iter().enumerate() {
+        if index == 0 {
+            lines.push(format!("  {}{}", label(key, options.color), chunk));
+        } else {
+            lines.push(format!("{}{}", " ".repeat(2 + LABEL_WIDTH), chunk));
+        }
+    }
+}
+
+/// Word-wrap `value` to `width` cells, hard-splitting words (hashes, long
+/// paths) that cannot fit on a line by themselves.
+fn wrap_value(value: &str, width: usize) -> Vec<String> {
+    let mut out = Vec::new();
+    for chunk in wrap_words(value, width, width) {
+        if term::visible_width(&chunk) <= width {
+            out.push(chunk);
+            continue;
+        }
+        let mut rest = chunk.as_str();
+        while term::visible_width(rest) > width {
+            let head = term::take_width(rest, width);
+            rest = &rest[head.len()..];
+            out.push(head);
+        }
+        if !rest.is_empty() {
+            out.push(rest.to_string());
+        }
+    }
+    out
 }
 
 /// Render a diagnostic block. `daily_log` is the fallback "full trace" path;
 /// pass `None` before logging is initialized.
 pub fn format_diagnostic(diagnostic: &Diagnostic, daily_log: Option<&Path>) -> Vec<String> {
-    truncate_report(format_diagnostic_body(diagnostic, daily_log))
+    let options = RenderOptions::terminal();
+    fit_report(
+        format_diagnostic_body(diagnostic, daily_log, options),
+        options,
+    )
 }
 
-fn format_diagnostic_body(diagnostic: &Diagnostic, daily_log: Option<&Path>) -> Vec<String> {
+fn format_diagnostic_body(
+    diagnostic: &Diagnostic,
+    daily_log: Option<&Path>,
+    options: RenderOptions,
+) -> Vec<String> {
     let tail = diagnostic
         .log_path
         .as_deref()
@@ -114,31 +244,24 @@ fn format_diagnostic_body(diagnostic: &Diagnostic, daily_log: Option<&Path>) -> 
             .filter(|note| !note.is_empty()),
     );
 
-    let mut lines = vec![format_error_raw(headline)];
+    let mut lines = vec![format_error_raw_with(headline, options.color)];
 
     if let Some(location) = &diagnostic.location {
-        lines.push(format!(
-            "  {:<10}{}",
-            style("location", ANSI_DIM),
-            term::sanitize_single_line(&location.display().to_string())
-        ));
+        push_labeled(
+            &mut lines,
+            "location",
+            &term::sanitize_single_line(&location.display().to_string()),
+            options,
+        );
     }
 
     for note in &notes {
         for line in note.lines() {
             let trimmed = line.trim_start();
             if let Some(rest) = trimmed.strip_prefix("expected:") {
-                lines.push(format!(
-                    "  {:<10}{}",
-                    style("expected", ANSI_DIM),
-                    rest.trim()
-                ));
+                push_labeled(&mut lines, "expected", rest.trim(), options);
             } else if let Some(rest) = trimmed.strip_prefix("actual:") {
-                lines.push(format!(
-                    "  {:<10}{}",
-                    style("actual", ANSI_DIM),
-                    rest.trim()
-                ));
+                push_labeled(&mut lines, "actual", rest.trim(), options);
             } else {
                 lines.push(format!("  {line}"));
             }
@@ -152,27 +275,33 @@ fn format_diagnostic_body(diagnostic: &Diagnostic, daily_log: Option<&Path>) -> 
     }
 
     if let Some(log_path) = &diagnostic.log_path {
-        lines.push(format!(
-            "  {:<10}{}",
-            style("log", ANSI_DIM),
-            term::sanitize_single_line(&log_path.display().to_string())
-        ));
+        push_labeled(
+            &mut lines,
+            "log",
+            &term::sanitize_single_line(&log_path.display().to_string()),
+            options,
+        );
     }
 
     if let Some(help) = &diagnostic.help {
-        lines.push(format!(
-            "  {:<10}{}",
-            style("help", ANSI_DIM),
-            term::sanitize_single_line(help)
-        ));
+        push_labeled(
+            &mut lines,
+            "help",
+            &term::sanitize_single_line(help),
+            options,
+        );
     } else if let Some(daily_log) = daily_log {
-        lines.push(format!(
-            "  {:<10}see {} for the full trace.",
-            style("help", ANSI_DIM),
-            term::sanitize_single_line(&crate::util::compact_path(
-                &daily_log.display().to_string()
-            ))
-        ));
+        push_labeled(
+            &mut lines,
+            "help",
+            &format!(
+                "see {} for the full trace.",
+                term::sanitize_single_line(&crate::util::compact_path(
+                    &daily_log.display().to_string()
+                ))
+            ),
+            options,
+        );
     }
 
     lines
@@ -192,33 +321,40 @@ pub fn report_fatal_error(err: &WrightError, log_path: &Path) {
     progress::stop();
     suppress_cli_output();
 
-    let body = match err {
-        WrightError::BatchFailures(failures) => {
-            format_batch_failure_report_body(failures, log_path)
-        }
-        _ => format_failure_report_body(err, log_path),
+    // The file log must not depend on the caller's terminal width: render an
+    // unbounded, uncoloured copy first, then a terminal-shaped copy for
+    // display. Both preserve every typed field; only the display copy wraps.
+    let log_options = RenderOptions {
+        width: None,
+        color: false,
     };
-
-    // Preserve the full, untruncated typed report in the structured log,
-    // including fields intentionally omitted from the compact immediate
-    // notice. The CLI layer is already suppressed, so this is file-log only.
-    let plain = body
-        .iter()
-        .map(|line| term::strip_ansi(line))
-        .collect::<Vec<_>>()
-        .join("\n");
+    let log_body = match err {
+        WrightError::BatchFailures(failures) => {
+            format_batch_failure_report_body(failures, log_path, log_options)
+        }
+        _ => format_failure_report_body(err, log_path, log_options),
+    };
+    let plain = log_body.join("\n");
     tracing::error!(
         event = "command.diagnostic",
         diagnostic = %plain,
         "fatal diagnostic"
     );
 
+    let display_options = RenderOptions::terminal();
+    let display_body = match err {
+        WrightError::BatchFailures(failures) => {
+            format_batch_failure_report_body(failures, log_path, display_options)
+        }
+        _ => format_failure_report_body(err, log_path, display_options),
+    };
+
     // When an interactive TTY viewport already settled the inline failure
     // drill-down and Summary in place, avoid dumping a duplicate block below
     // Summary. On non-TTY (pipes, CI, integration tests) or standalone errors,
     // print the full diagnostic block.
     if !viewport_already_rendered {
-        for line in truncate_report(body) {
+        for line in fit_report(display_body, display_options) {
             progress::term_println(&line);
         }
     }
@@ -416,7 +552,6 @@ fn is_variant_label(segment: &str) -> bool {
             | "version error"
             | "dependency error"
             | "part not found"
-            | "ambiguous target"
             | "part already deployed"
             | "upgrade error"
             | "script error"
@@ -460,21 +595,25 @@ fn tail_lines(path: &Path, max: usize) -> Vec<String> {
         .collect()
 }
 
-fn truncate_report(lines: Vec<String>) -> Vec<String> {
-    if !term::is_stderr_tty() {
+/// Rows that must never be truncated: the user's next action (`help`), the
+/// artifact under inspection (`location`, `log`), and the exact values being
+/// compared (`expected`, `actual`). Everything else is width-safe.
+fn is_untruncated_row(plain: &str) -> bool {
+    ["location ", "expected ", "actual ", "log ", "help "]
+        .iter()
+        .any(|label| plain.starts_with(label))
+        || plain.contains("(see log:")
+}
+
+fn fit_report(lines: Vec<String>, options: RenderOptions) -> Vec<String> {
+    let Some(width) = options.width else {
         return lines;
-    }
-    let width = term::safe_terminal_width();
+    };
     lines
         .into_iter()
         .map(|line| {
             let plain = term::strip_ansi(&line);
-            let plain = plain.trim_start();
-            if plain.starts_with("log ")
-                || plain.starts_with("help ")
-                || plain.starts_with("location ")
-                || plain.contains("(see log:")
-            {
+            if is_untruncated_row(plain.trim_start()) {
                 line
             } else {
                 term::truncate_ansi(&line, width, "...")
@@ -620,6 +759,106 @@ mod tests {
                 .any(|line| line.contains("fix the compiler error")),
             "per-task help missing: {plain:?}"
         );
+    }
+
+    #[test]
+    fn labels_pad_before_styling_so_colour_never_merges_columns() {
+        for name in ["location", "expected", "actual", "log", "help"] {
+            for color in [false, true] {
+                let plain = term::strip_ansi(&label(name, color));
+                assert_eq!(
+                    plain,
+                    format!("{name:<LABEL_WIDTH$}"),
+                    "label {name} color={color}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn diagnostic_matrix_preserves_action_and_bounds_rows() {
+        let err = WrightError::diagnostic(
+            Diagnostic::new("failed to verify integrity of `zlib.tar.gz`")
+                .location("/var/cache/pkg/sources/openssl-3.3.2.tar.gz")
+                .note("expected: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
+                .note("actual: 8f434346648f6b96df89dda901c5176b10a6d83961dd3c1ac88b59b2dc327aa4")
+                .help("run wright clean --sources to re-fetch the corrupted archive and retry the build"),
+        );
+
+        for width in [40, 60, 80, 120] {
+            for color in [false, true] {
+                let lines = format_failure_report_with(
+                    &err,
+                    Path::new("/log"),
+                    RenderOptions::fixed(Some(width), color),
+                );
+                let plain: Vec<String> = lines.iter().map(|line| term::strip_ansi(line)).collect();
+
+                for line in &plain {
+                    assert!(
+                        term::visible_width(line) <= width,
+                        "width={width} color={color} row overflows: {line:?}"
+                    );
+                }
+                assert!(
+                    plain.iter().any(|line| line.starts_with("  help      ")),
+                    "width={width} color={color} help row missing: {plain:?}"
+                );
+                let joined = plain
+                    .iter()
+                    .map(|line| line.trim())
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                assert!(
+                    joined.contains(
+                        "run wright clean --sources to re-fetch the corrupted archive and retry the build"
+                    ),
+                    "width={width} color={color} help text lost: {plain:?}"
+                );
+
+                let has_ansi = lines.iter().any(|line| line.contains('\x1b'));
+                assert_eq!(has_ansi, color, "colour policy ignored at width={width}");
+            }
+        }
+    }
+
+    #[test]
+    fn unbounded_render_keeps_each_field_on_one_line_for_the_log() {
+        let err = WrightError::diagnostic(
+            Diagnostic::new("failed").help("run wright clean --sources to re-fetch"),
+        );
+        let lines = format_failure_report_with(
+            &err,
+            Path::new("/log"),
+            RenderOptions {
+                width: None,
+                color: false,
+            },
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|line| line == "  help      run wright clean --sources to re-fetch"),
+            "log copy must not be pre-wrapped: {lines:?}"
+        );
+        assert!(
+            lines.iter().all(|line| !line.contains('\x1b')),
+            "log copy must be uncoloured: {lines:?}"
+        );
+    }
+
+    #[test]
+    fn actionable_rows_are_never_truncated() {
+        for row in [
+            "help      use 'x:*' for the whole plan",
+            "location  /var/cache/zlib.tar.gz",
+            "expected  aaa",
+            "actual    bbb",
+            "log       /tmp/compile.log",
+        ] {
+            assert!(is_untruncated_row(row), "row should survive: {row}");
+        }
+        assert!(!is_untruncated_row("error: a long headline"));
     }
 
     #[test]

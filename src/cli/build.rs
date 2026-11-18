@@ -114,7 +114,7 @@ pub async fn run(args: BuildArgs, ctx: &Context<'_>) -> Result<()> {
     };
     crate::operations::build::execute_build(
         request,
-        ctx.config,
+        ctx.config(),
         &ctx.db_path,
         ctx.verbose,
         ctx.quiet,

@@ -9,6 +9,7 @@ pub mod drive;
 pub mod files;
 pub mod health;
 pub mod history;
+pub mod image;
 pub mod install;
 pub mod launch;
 pub mod lint;

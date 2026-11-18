@@ -55,7 +55,7 @@ use tracing::info;
 use wright_model::pipeline::{CausalOrigin, ResolutionGroup};
 use wright_model::version;
 use wright_plan::manifest::PlanManifest;
-use wright_registry::database::InstalledDb;
+use wright_registry::database::{InstalledDb, ReadOnlyDb};
 
 use bootstrap::inject_bootstrap_passes;
 use graph::{
@@ -295,8 +295,16 @@ fn visit_dfs(
     }
 }
 
+/// Resolve a target set against the installed state in `db_path`.
+///
+/// Resolution is a read operation. It must never create or migrate a database:
+/// a dry run, a query, and a launch against an empty target all rely on the
+/// absence of a database meaning "nothing is installed". When `db_path` does
+/// not exist, resolution therefore uses an empty in-memory registry and leaves
+/// the filesystem untouched.
 pub async fn resolve_build_set(
     config: &GlobalConfig,
+    db_path: &Path,
     targets: Vec<String>,
     opts: ResolveOptions,
 ) -> Result<ResolvedBuildSet> {
@@ -349,12 +357,20 @@ pub async fn resolve_build_set(
     };
 
     {
-        let db_path = config.general.db_path.clone();
-        let db = InstalledDb::open(&db_path, Some(&ledger_dir(config, Some(&db_path))))
-            .await
-            .map_err(|e| {
+        // Keep the in-memory fallback alive for the whole resolution block.
+        let in_memory_db;
+        let disk_db;
+        let db: &ReadOnlyDb = if db_path.exists() {
+            disk_db = ReadOnlyDb::open_read_only(db_path).await.map_err(|e| {
                 ResolveError::context("failed to open database for dependency resolution", e)
             })?;
+            &disk_db
+        } else {
+            in_memory_db = InstalledDb::open_in_memory().await.map_err(|e| {
+                ResolveError::context("failed to create empty resolution database", e)
+            })?;
+            &in_memory_db
+        };
 
         if !opts.deps.is_empty() {
             let dep_policies = opts
@@ -365,7 +381,7 @@ pub async fn resolve_build_set(
             let dep_count = expand_missing_dependencies(
                 &mut plans_to_build,
                 &index,
-                &db,
+                db,
                 dep_policies,
                 opts.deps,
                 actual_deps_max,
@@ -418,7 +434,7 @@ pub async fn resolve_build_set(
                             .unwrap_or(&[MatchPolicy::Missing])
                     };
 
-                    if graph::dependency_matches_policy(&m.metadata.name, &index, &db, policies)
+                    if graph::dependency_matches_policy(&m.metadata.name, &index, db, policies)
                         .await
                         .unwrap_or(true)
                     {
@@ -494,7 +510,9 @@ pub async fn resolve_build_set(
         plans_to_build.retain(|p| !original_plans.contains(p));
     }
 
-    let names: Vec<String> = plans_to_build
+    // `plans_to_build` is a set; sort the member list so `ResolvedBuildSet`
+    // is deterministic across runs (HashSet iteration is not).
+    let mut names: Vec<String> = plans_to_build
         .iter()
         .map(|p| {
             PlanManifest::from_file(p)
@@ -502,6 +520,7 @@ pub async fn resolve_build_set(
                 .context(format!("failed to parse plan file: {}", p.display()))
         })
         .collect::<Result<Vec<String>>>()?;
+    names.sort();
 
     let retained_set: HashSet<String> = names.iter().cloned().collect();
     let mut visited = HashSet::new();
@@ -701,16 +720,6 @@ pub fn describe_build_resources(resources: BuildResourceSummary) -> String {
             "{} {}, {} {}",
             resources.concurrent_tasks, task_word, resources.total_cpus, cpu_word
         )
-    }
-}
-
-fn ledger_dir(config: &GlobalConfig, db_path: Option<&Path>) -> PathBuf {
-    match db_path {
-        Some(path) if path != config.general.db_path => path
-            .parent()
-            .map(|parent| parent.join("ledger"))
-            .unwrap_or_else(|| config.general.ledger_dir.clone()),
-        _ => config.general.ledger_dir.clone(),
     }
 }
 

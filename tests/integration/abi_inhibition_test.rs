@@ -388,7 +388,7 @@ script = "echo ok"
         preserve_targets: true,
     };
 
-    let build_set = resolve_build_set(&config, vec!["optics".to_string()], opts)
+    let build_set = resolve_build_set(&config, &db_path, vec!["optics".to_string()], opts)
         .await
         .unwrap()
         .names;
@@ -419,10 +419,11 @@ script = "echo ok"
         preserve_targets: true,
     };
 
-    let build_set_eager = resolve_build_set(&config, vec!["optics".to_string()], opts_eager)
-        .await
-        .unwrap()
-        .names;
+    let build_set_eager =
+        resolve_build_set(&config, &db_path, vec!["optics".to_string()], opts_eager)
+            .await
+            .unwrap()
+            .names;
 
     assert!(
         build_set_eager.contains(&"dep-satisfied".to_string()),

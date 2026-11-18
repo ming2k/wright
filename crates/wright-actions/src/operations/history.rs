@@ -79,7 +79,6 @@ async fn gather_history(db: &ReadOnlyDb, target: Option<&str>) -> Result<Vec<His
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::error::WrightError;
     use wright_registry::database::{HistoryAction, HistoryStatus, InstalledDb, NewPart, NewPlan};
 
     async fn test_db() -> InstalledDb {
@@ -162,13 +161,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn history_rejects_ambiguous_bare_name() {
+    async fn history_rejects_cross_plan_ambiguous_bare_name() {
         let db = test_db().await;
-        add_plan(&db, "gcc", &["gcc", "libstdc++"]).await;
+        add_plan(&db, "a", &["x"]).await;
+        add_plan(&db, "x", &["y"]).await;
 
-        let err = gather_history(&db, Some("gcc")).await.unwrap_err();
+        let err = gather_history(&db, Some("x")).await.unwrap_err();
         assert!(
-            matches!(err, WrightError::AmbiguousTarget(_)),
+            err.to_string().starts_with("ambiguous target 'x'"),
             "expected ambiguous target, got: {}",
             err
         );

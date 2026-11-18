@@ -59,8 +59,27 @@ cargo test --test doc_governance     # links, firewall, root whitelist, ADR fron
 
 Tests that require namespace isolation call
 `should_skip_isolation_test` and exit silently when the kernel or the
-container denies `unshare`. No test contacts the network: the `nginx`
-fixture only validates manifest structure and never downloads the tarball.
+container denies `unshare`. Set `WRIGHT_REQUIRE_ISOLATION=1` to turn those
+skips into failures; the nightly system job does this. No test contacts the
+network: the `nginx` fixture only validates manifest structure and never
+downloads the tarball.
+
+The CLI system path (`install -> list -> files -> remove`) runs in a disposable
+target root:
+
+```bash
+cargo test --test integration system_e2e_test -- --test-threads=1
+```
+
+Deeper checks run nightly rather than on every PR:
+
+```bash
+cargo llvm-cov --workspace --all-targets          # coverage floor in CI
+cargo mutants                                     # scope in .cargo/mutants.toml
+cargo +nightly fuzz run identifier_parse -- -seed_inputs=seeds/identifier_parse
+cargo +nightly fuzz run plan_toml -- -seed_inputs=seeds/plan_toml
+WRIGHT_REQUIRE_ISOLATION=1 cargo test --test integration isolation_test
+```
 
 ## Code style
 

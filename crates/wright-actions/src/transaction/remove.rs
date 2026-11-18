@@ -18,7 +18,7 @@ use tracing::{debug, info, warn};
 
 use crate::error::{Result, WrightError};
 use wright_registry::database::{
-    FileType, HistoryAction, HistoryStatus, InstalledDb, SessionContext,
+    FileType, HistoryAction, HistoryStatus, InstalledDb, ReadOnlyDb, SessionContext,
 };
 
 use super::fs_tx::{FsIntent, FsTransaction};
@@ -334,7 +334,7 @@ pub async fn remove_part(
     Ok(())
 }
 
-pub async fn order_removal_batch(db: &InstalledDb, targets: &[String]) -> Result<Vec<String>> {
+pub async fn order_removal_batch(db: &ReadOnlyDb, targets: &[String]) -> Result<Vec<String>> {
     let target_set: HashSet<String> = targets.iter().cloned().collect();
     let mut ordered = Vec::new();
     let mut visiting = HashSet::new();
@@ -356,7 +356,7 @@ pub async fn order_removal_batch(db: &InstalledDb, targets: &[String]) -> Result
 }
 
 fn visit_removal_target<'a>(
-    db: &'a InstalledDb,
+    db: &'a ReadOnlyDb,
     name: &'a str,
     target_set: &'a HashSet<String>,
     visiting: &'a mut HashSet<String>,
@@ -395,7 +395,7 @@ fn visit_removal_target<'a>(
     .boxed()
 }
 
-pub async fn cascade_remove_list(db: &InstalledDb, name: &str) -> Result<Vec<String>> {
+pub async fn cascade_remove_list(db: &ReadOnlyDb, name: &str) -> Result<Vec<String>> {
     let mut result = Vec::new();
     let mut visited = HashSet::new();
     visited.insert(name.to_string());
@@ -404,7 +404,7 @@ pub async fn cascade_remove_list(db: &InstalledDb, name: &str) -> Result<Vec<Str
 }
 
 fn cascade_collect<'a>(
-    db: &'a InstalledDb,
+    db: &'a ReadOnlyDb,
     name: &'a str,
     visited: &'a mut HashSet<String>,
     result: &'a mut Vec<String>,

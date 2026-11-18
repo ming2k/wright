@@ -28,6 +28,37 @@ impl ResolutionGroup {
     }
 }
 
+/// How a plan will be materialized when execution starts (ADR-0062).
+///
+/// The route is resolved before the confirmation prompt so the operator can see
+/// whether a plan will be restored from an already-sealed part or built from
+/// source.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum InstallRoute {
+    /// A sealed part for the plan's exact build closure is already in the
+    /// content-addressed store; execution restores it (`restore -> deploy`).
+    Cached,
+    /// No usable part exists; execution fetches, builds, seals, and deploys
+    /// (`fetch -> build -> seal -> deploy`).
+    Source,
+}
+
+impl InstallRoute {
+    /// Label rendered in the `route` column of `Resolving dependencies`.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Cached => "cached",
+            Self::Source => "source",
+        }
+    }
+}
+
+impl fmt::Display for InstallRoute {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.label())
+    }
+}
+
 /// Causal explanation for why a plan entered the resolved execution set.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CausalOrigin {

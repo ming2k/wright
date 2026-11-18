@@ -1,0 +1,11 @@
+name = "hello"
+version = "1.0.0"
+release = 1
+arch = "x86_64"
+description = "fuzz seed"
+license = "MIT"
+
+[pipeline.staging]
+executor = "shell"
+isolation = "none"
+script = "true"

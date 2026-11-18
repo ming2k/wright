@@ -46,20 +46,21 @@ execution engine and `tracing` instrumentation:
 ```text
 Resolving dependencies
   Targets
-    curl         8.9.1 -> 8.10.0
-    ripgrep      14.1.1
+    curl         8.9.1 -> 8.10.0  cached
+    ripgrep      14.1.1           source
   Dependencies
-    openssl      3.3.1 -> 3.3.2   from curl
-    nghttp2      1.62.0           from curl
-    zlib         1.3.1            from curl -> openssl
-    perl         5.40.0           from curl -> .. -> c-ares
+    openssl      3.3.1 -> 3.3.2   source  from curl
+    nghttp2      1.62.0           cached  from curl
+    zlib         1.3.1            source  from curl -> openssl
+    perl         5.40.0           source  from curl -> .. -> c-ares
   Dependents
-    git          2.46.0           links curl
+    git          2.46.0           source  links curl
 
 Proceed with 7 plans across 3 waves? [Y/n] 
 ```
 
 - **Version column:** New installs and same-version rebuilds show `<new_ver>` (never `none -> <ver>` or `<ver> -> <ver>`). Version changes show `<old_ver> -> <new_ver>`.
+- **Route column (ADR-0062):** `cached` when every output part for the plan's closure fingerprint is already in the CAS and matches its manifest (`restore -> deploy`); `source` otherwise, including volatile sources, `--force`, and `--no-cache` (`fetch -> build -> seal -> deploy`). `cached` is dim green; `source` is dim.
 - **Causal chain (`reason` column):**
   - `Targets`: empty (or `plan drift` when triggered by drift).
   - `Dependencies`: sorted in DFS dependency-tree order (parent immediately above child), anchored from the explicit target (`from <target>`, `from <target> -> <parent>`, or `from <target> -> .. -> <direct_parent>` for >2 hops; `-v` shows full chain).
@@ -137,6 +138,13 @@ error: failed to verify integrity of openssl-3.3.2.tar.gz
   actual    8f434346648f6b96df89dda901c5176b10a6d83961dd3c1ac88b59b2dc327aa4
   help      run wright clean --sources to re-fetch corrupted archives
 ```
+
+Keys pad to 10 visible cells **before** ANSI styling, so colour can never
+merge a value into its key. `location`, `expected`, `actual`, `log`, and
+`help` are never truncated: on a TTY an over-long value wraps with a
+12-column hanging indent under the value column. The `command.diagnostic`
+file record is rendered unbounded and uncoloured so each field stays on one
+line for grepping.
 
 ---
 

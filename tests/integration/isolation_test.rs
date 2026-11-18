@@ -30,6 +30,11 @@ fn run_direct_command(
 }
 
 fn should_skip_isolation_test(err: &WrightError) -> bool {
+    // The nightly system job sets this so an unusable sandbox fails the gate
+    // instead of silently turning every isolation test into a no-op.
+    if std::env::var_os("WRIGHT_REQUIRE_ISOLATION").is_some() {
+        return false;
+    }
     let msg = err.to_string();
     msg.contains("Namespace isolation unavailable")
         || msg.contains("isolation level none")

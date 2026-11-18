@@ -6,10 +6,13 @@
 
 use std::time::Duration;
 
-use wright_model::pipeline::{CausalOrigin, ResolutionGroup, format_version_transition};
+use wright_model::pipeline::{
+    CausalOrigin, InstallRoute, ResolutionGroup, format_version_transition,
+};
 
 use crate::util::logging::{
-    ANSI_BOLD, ANSI_BOLD_GREEN, ANSI_BOLD_RED, ANSI_DIM, color_enabled, style,
+    ANSI_BOLD, ANSI_BOLD_GREEN, ANSI_BOLD_RED, ANSI_DIM, ANSI_DIM_GREEN, color_enabled, style,
+    style_padded,
 };
 use crate::util::term;
 
@@ -19,6 +22,7 @@ pub struct ResolutionRow {
     pub group: ResolutionGroup,
     pub plan: String,
     pub version: String,
+    pub route: InstallRoute,
     pub origin: CausalOrigin,
 }
 
@@ -28,6 +32,7 @@ impl ResolutionRow {
         plan: impl Into<String>,
         old_version: Option<&str>,
         new_version: &str,
+        route: InstallRoute,
         origin: CausalOrigin,
     ) -> Self {
         Self {
@@ -37,6 +42,7 @@ impl ResolutionRow {
                 old_version,
                 new_version,
             )),
+            route,
             origin,
         }
     }
@@ -46,7 +52,9 @@ impl ResolutionRow {
 ///
 /// Empty subgroups (`Targets`, `Dependencies`, `Dependents`) are omitted.
 /// Columns are dynamically aligned across all groups so `plan`, `version`,
-/// and `reason` share a unified vertical grid.
+/// `route`, and `reason` share a unified vertical grid. The `route` column
+/// (ADR-0062) tells the operator whether the plan will be restored from a
+/// cached part or built from source before they answer the confirmation prompt.
 pub fn format_resolution_report(rows: &[ResolutionRow], verbose: bool) -> Vec<String> {
     if rows.is_empty() {
         return Vec::new();
@@ -60,6 +68,11 @@ pub fn format_resolution_report(rows: &[ResolutionRow], verbose: bool) -> Vec<St
     let version_width = rows
         .iter()
         .map(|row| term::visible_width(&row.version))
+        .max()
+        .unwrap_or(0);
+    let route_width = rows
+        .iter()
+        .map(|row| row.route.label().len())
         .max()
         .unwrap_or(0);
 
@@ -81,23 +94,28 @@ pub fn format_resolution_report(rows: &[ResolutionRow], verbose: bool) -> Vec<St
         for row in group_rows {
             let reason = term::sanitize_single_line(&row.origin.format(verbose));
             let plan_pad = " ".repeat(plan_width.saturating_sub(term::visible_width(&row.plan)));
+            let ver_pad =
+                " ".repeat(version_width.saturating_sub(term::visible_width(&row.version)));
+            let route_pad = " ".repeat(route_width.saturating_sub(row.route.label().len()));
             let styled_plan = if group == ResolutionGroup::Targets {
                 style(&row.plan, ANSI_BOLD)
             } else {
                 row.plan.clone()
             };
-            if reason.is_empty() {
-                lines.push(format!("    {}{plan_pad}  {}", styled_plan, row.version));
-            } else {
-                let ver_pad =
-                    " ".repeat(version_width.saturating_sub(term::visible_width(&row.version)));
-                lines.push(format!(
-                    "    {}{plan_pad}  {}{ver_pad}   {}",
-                    styled_plan,
-                    row.version,
-                    style(&reason, ANSI_DIM)
-                ));
+            let styled_route = match row.route {
+                InstallRoute::Cached => style(row.route.label(), ANSI_DIM_GREEN),
+                InstallRoute::Source => style(row.route.label(), ANSI_DIM),
+            };
+            let mut line = format!(
+                "    {}{plan_pad}  {}{ver_pad}  {}",
+                styled_plan, row.version, styled_route
+            );
+            if !reason.is_empty() {
+                line.push_str(&route_pad);
+                line.push_str("  ");
+                line.push_str(&style(&reason, ANSI_DIM));
             }
+            lines.push(line);
         }
     }
 
@@ -120,6 +138,12 @@ pub fn format_confirmation_prompt(total_plans: usize, total_waves: usize) -> Str
     } else {
         format!("Proceed with {total_plans} {plan_word} across {total_waves} waves? [Y/n] ")
     }
+}
+
+/// Destructive prompts default to "no": Enter cancels.
+pub fn format_removal_prompt(total_parts: usize) -> String {
+    let part_word = if total_parts == 1 { "part" } else { "parts" };
+    format!("Remove {total_parts} {part_word}? [y/N] ")
 }
 
 /// Outcome counters for the Stage 3 `Summary` section.
@@ -195,13 +219,13 @@ pub fn format_execution_summary(counts: SummaryCounts, elapsed: Duration) -> Vec
     vec![
         style("Summary", ANSI_BOLD),
         format!(
-            "  {:<12}  {}",
-            style("plans", ANSI_DIM),
+            "  {}  {}",
+            style_padded("plans", 12, ANSI_DIM),
             counts.format_plans_line()
         ),
         format!(
-            "  {:<12}  {}",
-            style("elapsed", ANSI_DIM),
+            "  {}  {}",
+            style_padded("elapsed", 12, ANSI_DIM),
             format_summary_elapsed(elapsed)
         ),
     ]
@@ -219,6 +243,7 @@ mod tests {
                 "curl",
                 Some("8.9.1"),
                 "8.10.0",
+                InstallRoute::Source,
                 CausalOrigin::Target,
             ),
             ResolutionRow::new(
@@ -226,6 +251,7 @@ mod tests {
                 "ripgrep",
                 None,
                 "14.1.1",
+                InstallRoute::Cached,
                 CausalOrigin::Target,
             ),
             ResolutionRow::new(
@@ -233,6 +259,7 @@ mod tests {
                 "openssl",
                 Some("3.3.1"),
                 "3.3.2",
+                InstallRoute::Source,
                 CausalOrigin::DependencyChain(vec!["curl".into()]),
             ),
             ResolutionRow::new(
@@ -240,6 +267,7 @@ mod tests {
                 "perl",
                 None,
                 "5.40.0",
+                InstallRoute::Source,
                 CausalOrigin::DependencyChain(vec![
                     "curl".into(),
                     "openssl".into(),
@@ -251,6 +279,7 @@ mod tests {
                 "git",
                 Some("2.46.0"),
                 "2.46.0",
+                InstallRoute::Source,
                 CausalOrigin::LinksChain(vec!["curl".into()]),
             ),
         ];
@@ -260,14 +289,52 @@ mod tests {
         let joined = plain.join("\n");
 
         assert!(joined.starts_with("Resolving dependencies\n  Targets\n"));
-        assert!(joined.contains("    curl     8.9.1 -> 8.10.0\n"));
-        assert!(joined.contains("    ripgrep  14.1.1\n"));
+        assert!(joined.contains("    curl     8.9.1 -> 8.10.0  source\n"));
+        assert!(joined.contains("    ripgrep  14.1.1           cached\n"));
         assert!(joined.contains("  Dependencies\n"));
-        assert!(joined.contains("    openssl  3.3.1 -> 3.3.2   from curl\n"));
-        assert!(joined.contains("    perl     5.40.0           from curl -> .. -> c-ares\n"));
+        assert!(joined.contains("    openssl  3.3.1 -> 3.3.2   source  from curl\n"));
+        assert!(
+            joined.contains("    perl     5.40.0           source  from curl -> .. -> c-ares\n")
+        );
         assert!(joined.contains("  Dependents\n"));
-        assert!(joined.contains("    git      2.46.0           links curl"));
+        assert!(joined.contains("    git      2.46.0           source  links curl"));
         assert!(!joined.contains("none ->"));
+    }
+
+    #[test]
+    fn route_column_reports_cached_and_source_routes() {
+        let rows = vec![
+            ResolutionRow::new(
+                ResolutionGroup::Targets,
+                "cached-plan",
+                None,
+                "1.0.0-1",
+                InstallRoute::Cached,
+                CausalOrigin::Target,
+            ),
+            ResolutionRow::new(
+                ResolutionGroup::Targets,
+                "built-plan",
+                None,
+                "1.0.0-1",
+                InstallRoute::Source,
+                CausalOrigin::Target,
+            ),
+        ];
+
+        let plain: Vec<String> = format_resolution_report(&rows, false)
+            .iter()
+            .map(|line| term::strip_ansi(line))
+            .collect();
+        assert_eq!(
+            plain,
+            vec![
+                "Resolving dependencies",
+                "  Targets",
+                "    cached-plan  1.0.0-1  cached",
+                "    built-plan   1.0.0-1  source",
+            ]
+        );
     }
 
     #[test]
@@ -280,6 +347,11 @@ mod tests {
             format_confirmation_prompt(7, 3),
             "Proceed with 7 plans across 3 waves? [Y/n] "
         );
+    }
+
+    #[test]
+    fn removal_prompt_defaults_to_no() {
+        assert_eq!(format_removal_prompt(2), "Remove 2 parts? [y/N] ");
     }
 
     #[test]

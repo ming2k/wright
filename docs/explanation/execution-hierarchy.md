@@ -104,3 +104,4 @@ count (when locks are held), applies variable substitution, logs to
 | `wright merge` | Deploy (from existing archive) |
 | `wright install` | Full Delivery (resolve + build + seal + deploy, wave by wave) |
 | `wright launch` | Full Delivery on a fresh root |
+| `wright image` | Packaging a launched root (no build or deploy) |

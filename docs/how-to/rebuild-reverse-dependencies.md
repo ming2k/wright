@@ -39,24 +39,27 @@ wright resolve libfoo --rdeps=link --rdeps-depth=0
 
 ## Apply the update safely
 
-Use `wright install` with the `--rdeps` flag. It builds and installs each
-dependency wave in order and leaves clear resume state if any rebuild fails, so
-you never leave the system in a half-updated state.
+Use `wright upgrade` (with `--force` if the plan version did not change). It
+builds and deploys each dependency wave in order and leaves clear resume state
+if any rebuild fails, so you never leave the system in a half-updated state.
 
 ```bash
 # Rebuild only the direct link dependents (1-hop direct consumers)
-wright install libfoo --rdeps=link --rdeps-depth=1
+wright upgrade libfoo --force --rdeps=link --rdeps-depth=1
 
 # Rebuild the entire reverse-dependency chain (full cascade)
-wright install libfoo --rdeps=all --rdeps-depth=0
+wright upgrade libfoo --force --rdeps=all --rdeps-depth=0
 
 # Limit the cascade to a fixed depth
-wright install libfoo --rdeps=link --rdeps-depth=3
+wright upgrade libfoo --force --rdeps=link --rdeps-depth=3
+
+# Upgrade only libfoo without rebuilding any reverse dependents
+wright upgrade libfoo --no-rdeps
 ```
 
-Prefer `wright install --rdeps` over a manual `resolve → build → package →
+Prefer `wright upgrade` over a manual `resolve → build → package →
 merge` pipeline. When a rebuild fails mid-cascade, the manual pipeline leaves
-uninstalled parts behind; `install` tracks which waves completed and resumes
+uninstalled parts behind; `upgrade` tracks which waves completed and resumes
 from the failure point.
 
 ## Verify the result

@@ -25,7 +25,7 @@ pub mod delivery {
 pub mod part {
     pub use wright_part::{
         PartError, Result, Version, VersionConstraint, VersionOp, abi, compression, elf, error,
-        fhs, folio, soname, store, version,
+        fhs, folio, soname, store, system, version,
     };
 
     pub mod archive {

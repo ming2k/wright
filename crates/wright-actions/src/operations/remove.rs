@@ -1,9 +1,10 @@
 use std::collections::HashSet;
+use std::io::IsTerminal;
 
-use crate::error::{Result, WrightError};
+use crate::error::{Diagnostic, Result, WrightError};
 use crate::identify::Identifier;
 use crate::transaction::{self, PartRef, RemovalBatch};
-use wright_registry::database::{InstalledDb, SessionContext};
+use wright_registry::database::{InstalledDb, ReadOnlyDb, SessionContext};
 
 /// Execute `wright remove` for one or more targets.
 ///
@@ -20,6 +21,28 @@ use wright_registry::database::{InstalledDb, SessionContext};
 /// Dependents that are not themselves in the batch block the removal unless
 /// `--force`. `--recursive` pulls dependents into the batch; `--cascade` pulls
 /// in orphaned dependencies.
+pub async fn preview_remove(
+    db: &ReadOnlyDb,
+    parts: &[&str],
+    force: bool,
+    recursive: bool,
+    cascade: bool,
+    root_dir: &std::path::Path,
+) -> Result<()> {
+    let plan = plan_removal(db, parts, recursive, cascade, force).await?;
+    if plan.targets.is_empty() {
+        return Err(WrightError::ValidationError(
+            "no deployed parts matched the given targets".to_string(),
+        ));
+    }
+    crate::cli_output!("[dry-run] remove -> {}", root_dir.display());
+    crate::cli_output!("[dry-run] would remove {} part(s):", plan.targets.len());
+    for name in &plan.targets {
+        crate::cli_output!("  {}", name);
+    }
+    Ok(())
+}
+
 pub async fn execute_remove(
     db: &InstalledDb,
     parts: &[&str],
@@ -27,6 +50,7 @@ pub async fn execute_remove(
     recursive: bool,
     cascade: bool,
     dry_run: bool,
+    assume_yes: bool,
     root_dir: &std::path::Path,
 ) -> Result<()> {
     let plan = plan_removal(db, parts, recursive, cascade, force).await?;
@@ -38,12 +62,49 @@ pub async fn execute_remove(
     }
 
     if dry_run {
-        crate::cli_output!("[dry-run] remove -> {}", root_dir.display());
-        crate::cli_output!("[dry-run] would remove {} part(s):", plan.targets.len());
+        return preview_remove(db, parts, force, recursive, cascade, root_dir).await;
+    }
+
+    // A plan target can expand to several parts. Show the exact scope, then
+    // ask on an interactive terminal; `--yes` and non-TTY stdin skip the
+    // prompt so scripts keep working.
+    if plan.targets.len() > 1 {
+        crate::cli_output!("Removing {} part(s):", plan.targets.len());
         for name in &plan.targets {
-            crate::cli_output!("  {}", name);
+            crate::cli_output!("  {name}");
         }
-        return Ok(());
+        if should_confirm(plan.targets.len(), interactive_removal(), assume_yes) {
+            crate::cli_output!("");
+            crate::util::progress::term_print(&crate::util::panel::format_removal_prompt(
+                plan.targets.len(),
+            ));
+            let mut answer = String::new();
+            match std::io::stdin().read_line(&mut answer) {
+                Ok(0) => {
+                    crate::cli_output!("");
+                    crate::cli_output!("Removal cancelled.");
+                    return Err(WrightError::ForgeError("removal cancelled by user".into()));
+                }
+                Ok(_) => {
+                    let answer = answer.trim();
+                    if !answer.eq_ignore_ascii_case("y") && !answer.eq_ignore_ascii_case("yes") {
+                        crate::cli_output!("");
+                        crate::cli_output!("Removal cancelled.");
+                        return Err(WrightError::ForgeError("removal cancelled by user".into()));
+                    }
+                    // Erase the blank line and prompt; keep the scope above.
+                    crate::util::term::erase_previous_lines_if_tty(2);
+                }
+                Err(error) => {
+                    crate::cli_output!("");
+                    return Err(WrightError::diagnostic_with_source(
+                        Diagnostic::new("failed to read the removal confirmation")
+                            .help("run with `--yes` to skip the prompt"),
+                        error,
+                    ));
+                }
+            }
+        }
     }
 
     let command_str = format!("remove {}", plan.requested.join(" "));
@@ -143,6 +204,7 @@ pub async fn execute_remove(
     Ok(())
 }
 
+#[derive(Debug)]
 struct RemovalPlan {
     /// User-supplied targets, echoed in the delivery command string.
     requested: Vec<String>,
@@ -151,7 +213,7 @@ struct RemovalPlan {
 }
 
 impl RemovalPlan {
-    async fn part_refs(&self, db: &InstalledDb) -> Result<Vec<PartRef>> {
+    async fn part_refs(&self, db: &ReadOnlyDb) -> Result<Vec<PartRef>> {
         let mut refs = Vec::new();
         for name in &self.targets {
             let part = db
@@ -175,7 +237,7 @@ impl RemovalPlan {
 /// batch is a blocker. Ordering guarantees dependents are removed before their
 /// dependencies.
 async fn plan_removal(
-    db: &InstalledDb,
+    db: &ReadOnlyDb,
     parts: &[&str],
     recursive: bool,
     cascade: bool,
@@ -244,10 +306,11 @@ async fn plan_removal(
         } else {
             blockers.sort();
             blockers.dedup();
-            return Err(WrightError::DependencyError(format!(
-                "cannot remove: {}",
-                blockers.join(", ")
-            )));
+            return Err(WrightError::diagnostic(
+                Diagnostic::new("cannot remove: dependents still require the target")
+                    .note(blockers.join(", "))
+                    .help("use `--recursive` to remove dependents or `--force` to override"),
+            ));
         }
     }
 
@@ -258,10 +321,28 @@ async fn plan_removal(
     Ok(RemovalPlan { requested, targets })
 }
 
+/// True when an interactive terminal should ask before a multi-part removal.
+fn should_confirm(part_count: usize, interactive: bool, assume_yes: bool) -> bool {
+    interactive && !assume_yes && part_count > 1
+}
+
+/// Both ends must be terminals: stdin for the answer, stderr for the prompt.
+fn interactive_removal() -> bool {
+    std::io::stdin().is_terminal() && std::io::stderr().is_terminal()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use wright_registry::database::{Dependency, NewPart, NewPlan};
+
+    #[test]
+    fn removal_confirmation_requires_tty_multi_part_and_no_yes() {
+        assert!(!should_confirm(1, true, false));
+        assert!(!should_confirm(2, false, false));
+        assert!(!should_confirm(2, true, true));
+        assert!(should_confirm(2, true, false));
+    }
 
     async fn test_db() -> InstalledDb {
         InstalledDb::open_in_memory().await.unwrap()
@@ -312,30 +393,40 @@ mod tests {
             false,
             false,
             true,
+            false,
             std::path::Path::new("/"),
         )
         .await
         .unwrap();
     }
 
+    /// A bare name that is also one of its own plan's outputs means the plan,
+    /// matching `install <plan>`.
     #[tokio::test]
-    async fn remove_rejects_ambiguous_bare_name() {
+    async fn bare_name_shared_with_its_plan_removes_every_output() {
         let db = test_db().await;
         add_plan(&db, "gcc", &["gcc", "libstdc++"]).await;
 
-        let err = execute_remove(
-            &db,
-            &["gcc"],
-            false,
-            false,
-            false,
-            true,
-            std::path::Path::new("/"),
-        )
-        .await
-        .unwrap_err();
+        let plan = plan_removal(&db, &["gcc"], false, false, false)
+            .await
+            .unwrap();
+        assert_eq!(plan.targets.len(), 2);
+        assert!(plan.targets.contains(&"gcc".to_string()));
+        assert!(plan.targets.contains(&"libstdc++".to_string()));
+    }
+
+    /// A bare name shared with an *unrelated* plan's output stays ambiguous.
+    #[tokio::test]
+    async fn remove_rejects_cross_plan_ambiguous_bare_name() {
+        let db = test_db().await;
+        add_plan(&db, "a", &["x"]).await;
+        add_plan(&db, "x", &["y"]).await;
+
+        let err = plan_removal(&db, &["x"], false, false, false)
+            .await
+            .unwrap_err();
         assert!(
-            matches!(err, WrightError::AmbiguousTarget(_)),
+            err.to_string().starts_with("ambiguous target 'x'"),
             "expected ambiguous target, got: {}",
             err
         );
@@ -354,15 +445,20 @@ mod tests {
             false,
             false,
             true,
+            false,
             std::path::Path::new("/"),
         )
         .await
         .unwrap_err();
-        assert!(
-            matches!(err, WrightError::ValidationError(_)),
-            "expected validation error, got: {}",
-            err
+        let WrightError::Diagnostic(diagnostic) = err else {
+            panic!("expected a structured diagnostic, got: {}", err);
+        };
+        assert_eq!(
+            diagnostic.diagnostic.headline,
+            "output 'clang' does not belong to plan 'gcc'"
         );
+        let help = diagnostic.diagnostic.help.as_deref().unwrap_or_default();
+        assert!(help.contains("llvm:clang"), "help hints truth: {help}");
     }
 
     /// A dependent outside the batch is a blocker; naming both makes it

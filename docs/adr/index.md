@@ -35,7 +35,7 @@
 | [ADR-0031](0031-folio-manifest-amendments.md) | Folio manifest amendments (hooks, `<name>.toml`, no `[config]`/`arch`) | Accepted |
 | [ADR-0032](0032-cli-surface-consistency.md) | CLI surface consistency conventions | Accepted (`-c` row and dry-run inversion superseded by ADR-0040) |
 | [ADR-0033](0033-plan-source-snapshots.md) | Plan-source snapshots in parts and the registry | Accepted (persistence amended by ADR-0041) |
-| [ADR-0034](0034-plan-output-namespaces-and-part-layout.md) | Plan/output namespaces and plan-qualified part layout | Accepted |
+| [ADR-0034](0034-plan-output-namespaces-and-part-layout.md) | Plan/output namespaces and plan-qualified part layout | Accepted (bare-name containment refined by ADR-0063) |
 | [ADR-0035](0035-git-fetch-via-gitoxide.md) | Git source fetching via gitoxide (gix) | Accepted |
 | [ADR-0036](0036-merged-base-stage-overlays.md) | Merged-base stage layers with sandbox-mounted stage overlays | Superseded by ADR-0037 |
 | [ADR-0037](0037-real-directory-stage-trees.md) | Real directory stage working trees instead of stage overlays | Accepted |
@@ -62,4 +62,8 @@
 | [ADR-0058](0058-fine-grained-consumer-abi-intersection-and-gnu-symbol-versioning.md) | Fine-grained consumer ABI intersection and GNU symbol versioning | Accepted |
 | [ADR-0059](0059-width-safe-single-line-terminal-output.md) | Width-safe single-line terminal output and diagnostic panels | Superseded by ADR-0061 |
 | [ADR-0060](0060-typed-diagnostics-and-single-fatal-error-boundary.md) | Typed diagnostics and a single fatal-error boundary | Accepted (visual gutter layout refined by ADR-0061) |
-| [ADR-0061](0061-three-phase-pipeline-viewport-and-gutterless-diagnostics.md) | Three-phase pipeline viewport, causal resolution table, and gutterless diagnostics | Accepted |
+| [ADR-0061](0061-three-phase-pipeline-viewport-and-gutterless-diagnostics.md) | Three-phase pipeline viewport, causal resolution table, and gutterless diagnostics | Accepted (Stage 1 row layout extended by ADR-0062) |
+| [ADR-0062](0062-install-route-column-in-resolution-table.md) | Install-route column in the resolution table | Accepted |
+| [ADR-0063](0063-bare-name-containment-resolution.md) | Bare names that name a plan's own output resolve to the plan | Accepted |
+| [ADR-0064](0064-system-closure-boot-contract-and-image-output.md) | System closure: rooted target state, boot contracts, and image output | Accepted |
+| [ADR-0065](0065-strict-install-upgrade-boundary-and-rdeps-opt-out.md) | Strict command boundary between `install` and `upgrade`, and explicit `--no-rdeps` | Accepted |

@@ -90,10 +90,10 @@ pub fn is_allowed(path: &Path) -> bool {
 }
 
 /// The top-level directory names audit walks. Deliberately narrower than the
-/// install scope: `/var` is runtime state and `/boot` holds host-owned
-/// kernels, so both are high-churn and unregistered by design. Wright may
-/// still install into them; audit simply does not claim to know what belongs
-/// there.
+/// install scope: `/var` is runtime state and `/boot` normally holds
+/// host-owned kernels, so both are high-churn and unregistered by default.
+/// Wright may still install into them. A target that declares a boot contract
+/// opts `/boot` into audit through [`is_audited_with_boot`].
 pub const AUDITED_TOP_DIRS: &[&str] = &["usr", "etc", "opt"];
 
 /// Whether `path` (an absolute path on the live root) is inside the managed
@@ -115,6 +115,24 @@ pub fn is_audited(path: &Path) -> bool {
         Some("etc" | "opt") => true,
         _ => false,
     }
+}
+
+/// The audit scope for a system that declared a boot contract.
+///
+/// `/boot` is normally host-owned and therefore not audited. Once a target
+/// declares itself bootable, its kernel, initramfs, bootloader configuration,
+/// and ESP are part of the system Wright promised to produce, so drift there
+/// must be visible.
+pub fn is_audited_with_boot(path: &Path, boot_managed: bool) -> bool {
+    if is_audited(path) {
+        return true;
+    }
+    if !boot_managed {
+        return false;
+    }
+    let mut c = path.components();
+    c.next();
+    matches!(c.next().and_then(|c| c.as_os_str().to_str()), Some("boot"))
 }
 
 /// Returns a human-readable hint explaining why `path` was rejected and

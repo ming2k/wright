@@ -18,6 +18,7 @@ walkdir = "2"
 wright-model = { path = "../wright-model" }
 
 [dev-dependencies]
+proptest = "1"
 tempfile = "3"
 
 [lints]

@@ -73,11 +73,31 @@ pub(crate) const ANSI_BOLD_RED: &str = "\x1b[1;31m";
 
 /// Paint `text` with one of the basic ANSI 16-colour SGR codes.
 pub(crate) fn style(text: &str, code: &str) -> String {
-    if color_enabled() {
+    style_with(text, code, color_enabled())
+}
+
+/// [`style`] with an explicit colour decision, for renderers that must be
+/// testable independently of the process-global colour policy.
+pub(crate) fn style_with(text: &str, code: &str, color: bool) -> String {
+    if color {
         format!("{code}{text}{ANSI_RESET}")
     } else {
         text.to_string()
     }
+}
+
+/// Paint `text` after padding it to `width` visible cells.
+///
+/// Padding must happen before styling: ANSI escapes are not visible, so
+/// `format!("{text:<width$}", style(text, code))` counts the escape bytes and
+/// adds no spaces, merging the value into its key column.
+pub(crate) fn style_padded(text: &str, width: usize, code: &str) -> String {
+    style_padded_with(text, width, code, color_enabled())
+}
+
+/// [`style_padded`] with an explicit colour decision.
+pub(crate) fn style_padded_with(text: &str, width: usize, code: &str, color: bool) -> String {
+    style_with(&format!("{text:<width$}"), code, color)
 }
 
 /// Status-word colour category. Preparation/network/verification/removal is
@@ -179,7 +199,7 @@ fn truncate_plain(text: &str, width: usize) -> String {
     }
 }
 
-fn wrap_words(text: &str, first_width: usize, continuation_width: usize) -> Vec<String> {
+pub(crate) fn wrap_words(text: &str, first_width: usize, continuation_width: usize) -> Vec<String> {
     let mut lines = Vec::new();
     let mut current = String::new();
     let mut limit = first_width;
@@ -226,9 +246,14 @@ pub fn format_error(msg: &str) -> String {
 /// block is truncated only after its full form has been captured for the file
 /// log.
 pub(crate) fn format_error_raw(msg: &str) -> String {
+    format_error_raw_with(msg, color_enabled())
+}
+
+/// [`format_error_raw`] with an explicit colour decision.
+pub(crate) fn format_error_raw_with(msg: &str, color: bool) -> String {
     format!(
         "{} {}",
-        style("error:", ANSI_BOLD_RED),
+        style_with("error:", ANSI_BOLD_RED, color),
         term::sanitize_single_line(msg)
     )
 }
@@ -256,6 +281,18 @@ mod tests {
     use crate::util::diagnostic::{
         flatten_error_causes, format_batch_failure_report, format_failure_report,
     };
+
+    #[test]
+    fn padded_labels_pad_before_styling() {
+        assert_eq!(
+            term::strip_ansi(&style_padded("plans", 12, ANSI_DIM)),
+            "plans       "
+        );
+        assert_eq!(
+            term::visible_width(&style_padded("elapsed", 12, ANSI_DIM)),
+            12
+        );
+    }
 
     // Stand-ins for database-style foreign errors whose Display nests the
     // source's text: "error returned from database: (code: 8) …".

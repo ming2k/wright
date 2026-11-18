@@ -6,7 +6,7 @@
 ├── crates/
 │   ├── wright-actions/                # application use cases and physical actions
 │   │   └── src/
-│   │       ├── operations/            # command use cases (build, install, upgrade, launch, …)
+│   │       ├── operations/            # command use cases (build, install, upgrade, launch, image, …)
 │   │       ├── foundry/               # charge -> forge -> mold build pipeline
 │   │       ├── action/                # action atoms and their execution handlers
 │   │       ├── graph/                 # action-graph construction
@@ -15,7 +15,7 @@
 │   │       ├── ledger/                # build records and ledger paths
 │   │       ├── query/                 # system analysis
 │   │       └── util/                  # output, filesystem, logging utilities
-│   ├── wright-scheduler/              # Action DAG, planner, concurrent executor
+│   ├── wright-scheduler/              # Action DAG and planner
 │   ├── wright-resolve/                # target resolution, Package DAG, build waves
 │   ├── wright-registry/               # installed index and delivery transactions
 │   │   └── migrations/                # immutable schema migrations
@@ -24,7 +24,7 @@
 │   ├── wright-lock/                   # advisory cross-process file locks
 │   ├── wright-sandbox/                # namespaces, OverlayFS, resource limits
 │   ├── wright-config/                 # configuration schemas and loaders
-│   ├── wright-part/                   # archives, folios, stores, FHS/ELF/ABI checks
+│   ├── wright-part/                   # archives, folios, system manifests, stores, FHS/ELF/ABI checks
 │   ├── wright-plan/                   # plan parsing, linting, and discovery
 │   └── wright-model/                  # dependency-free domain values
 └── src/
@@ -40,7 +40,7 @@ The dependency direction is:
 wright           -> wright-{actions,cache,config,ledger,lock,part,plan,registry,resolve,sandbox,scheduler}
 wright-actions   -> wright-{cache,config,ledger,lock,model,part,plan,registry,resolve,sandbox,scheduler}
 wright-resolve   -> wright-{config,ledger,model,part,plan,registry,scheduler}
-wright-scheduler -> wright-{cache,ledger,model,part,plan,registry,sandbox}
+wright-scheduler -> (no workspace dependencies)
 wright-registry  -> wright-{ledger,lock}
 wright-part      -> wright-model
 wright-plan      -> wright-model
@@ -63,8 +63,9 @@ Choose an owner by responsibility, not by which caller needs the code first.
 | Responsibility | Owner | Examples |
 |----------------|-------|----------|
 | Command syntax and argument translation | root `src/cli/` | clap `Args`, command dispatch, CLI-only enums |
-| Command use cases and orchestration | `wright-actions` | build, install, upgrade, launch, seal, deploy |
-| Action DAG and physical execution | `wright-scheduler` | `ActionGraph`, `ActionPlanner`, `ActionScheduler` |
+| Command use cases and orchestration | `wright-actions` | build, install, upgrade, launch, image, seal, deploy |
+| Action DAG and planning | `wright-scheduler` | `ActionGraph`, `ActionPlanner` |
+| Concurrent action execution | `wright-actions` | `ActionScheduler` |
 | Target and dependency resolution | `wright-resolve` | target expansion, bootstrap passes, build waves |
 | Persistent installed state | `wright-registry` | SQLite queries, migrations, delivery transactions |
 | Build artefact reuse | `wright-cache` | closure fingerprints, CAS entries |
@@ -72,7 +73,7 @@ Choose an owner by responsibility, not by which caller needs the code first.
 | Process coordination | `wright-lock` | advisory command and database locks |
 | Sandbox mechanics | `wright-sandbox` | namespaces, OverlayFS, cgroup limits, cancellation |
 | Configuration | `wright-config` | `GlobalConfig`, path defaults, environment overlays |
-| Part formats and filesystem validation | `wright-part` | archives, compression, FHS, ELF, SONAME, ABI |
+| Part and system formats | `wright-part` | archives, compression, folios, system manifests, FHS, ELF, SONAME, ABI |
 | Plan source interpretation | `wright-plan` | parsing, discovery, variables, static linting |
 | Dependency-free domain values | `wright-model` | versions, pipeline stages, isolation policy, diagnostic reports |
 
@@ -122,8 +123,10 @@ src/bin/wright.rs -> src/cli/mod.rs::dispatch -> src/cli/<cmd>::run -> wright-ac
   launch. Operations accept request types, not clap types.
 - `crates/wright-resolve/` owns target expansion, bootstrap cycle handling,
   and build-wave planning.
-- `crates/wright-scheduler/` owns the Action DAG, the planner that lowers a
-  package graph into it, and the concurrent executor.
+- `crates/wright-scheduler/` owns the Action DAG and the planner that lowers
+  a package graph into it. The concurrent executor (`ActionScheduler`) lives
+  in `crates/wright-actions/src/action/`, where it can call the Foundry and
+  registry; the scheduler crate stays dependency-free.
 - `crates/wright-actions/src/foundry/` owns source acquisition and build
   execution. `crates/wright-part/` owns archive and output validation
   mechanics.

@@ -115,7 +115,7 @@ pub async fn run(args: CleanArgs, ctx: &Context<'_>) -> Result<()> {
             keep_snapshots: args.keep_snapshots,
             dry_run: args.dry_run,
         },
-        ctx.config,
+        ctx.config(),
         &ctx.db_path,
     )
     .await

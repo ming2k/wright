@@ -316,25 +316,15 @@ async fn test_install_command_resolves_plan_name_to_all_outputs() {
     let cmd = InstallArgs {
         targets: vec!["split-plan".to_string()],
         deps: None,
-        rdeps: None,
-        match_policies: vec![],
         deps_depth: None,
-        rdeps_depth: None,
         force: false,
         fresh: false,
         no_cache: false,
         dry_run: false,
         yes: true,
         root: None,
-        no_inhibit_rebuild: false,
     };
-    let ctx = Context {
-        config: &config,
-        db_path: db_path.clone(),
-        root_dir: root.clone(),
-        verbose: 0,
-        quiet: false,
-    };
+    let ctx = Context::new_borrowed(&config, db_path.clone(), root.clone(), 0, false);
     install::run(cmd, &ctx).await.unwrap();
 
     assert!(root.join("usr/bin/x").exists());
@@ -343,6 +333,67 @@ async fn test_install_command_resolves_plan_name_to_all_outputs() {
     let db = InstalledDb::open(&db_path, None).await.unwrap();
     assert!(db.get_part("x").await.unwrap().is_some());
     assert!(db.get_part("y").await.unwrap().is_some());
+}
+
+#[tokio::test]
+async fn test_install_rejects_outdated_target_and_points_at_upgrade() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("root");
+    let plans_dir = temp.path().join("plans");
+    let parts_dir = temp.path().join("parts");
+    let state_dir = temp.path().join("state");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::create_dir_all(&plans_dir).unwrap();
+    std::fs::create_dir_all(&parts_dir).unwrap();
+    std::fs::create_dir_all(&state_dir).unwrap();
+
+    write_split_plan(&plans_dir, "1.0.0");
+    let manifest = split_manifest("1.0.0");
+    create_split_archive_from_manifest(&manifest, "x", Some(&parts_dir));
+    create_split_archive_from_manifest(&manifest, "y", Some(&parts_dir));
+
+    let db_path = state_dir.join("wright.db");
+    let mut config = GlobalConfig::default();
+    config.general.plans_dir = plans_dir.clone();
+    config.general.parts_dir = parts_dir;
+    config.general.db_path = db_path.clone();
+    config.build.forge_dir = temp.path().join("build");
+
+    let install_args = || InstallArgs {
+        targets: vec!["split-plan".to_string()],
+        deps: None,
+        deps_depth: None,
+        force: false,
+        fresh: false,
+        no_cache: false,
+        dry_run: false,
+        yes: true,
+        root: None,
+    };
+
+    let ctx = Context::new_borrowed(&config, db_path.clone(), root.clone(), 0, false);
+    install::run(install_args(), &ctx).await.unwrap();
+
+    // Move the on-disk plan forward: the installed plan is now outdated, and
+    // `install` owns missing targets only (ADR-0065).
+    write_split_plan(&plans_dir, "2.0.0");
+    let err = install::run(install_args(), &ctx).await.unwrap_err();
+    let message = err.to_string();
+    assert!(
+        message.contains("already installed and outdated"),
+        "expected the install/upgrade boundary error, got: {message}"
+    );
+    assert!(
+        message.contains("wright upgrade split-plan"),
+        "expected an upgrade hint, got: {message}"
+    );
+
+    // The rejection is read-only: the v1.0.0 deployment is untouched.
+    let db = InstalledDb::open(&db_path, None).await.unwrap();
+    assert_eq!(
+        db.get_plan("split-plan").await.unwrap().unwrap().version,
+        "1.0.0"
+    );
 }
 
 #[tokio::test]

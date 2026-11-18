@@ -31,7 +31,7 @@ Wright's target distribution follows a streamlined FHS variant, optimized for a 
 ├── run/           # Runtime data (tmpfs)
 ├── tmp/           # Temporary files (tmpfs)
 ├── opt/           # Self-contained third-party software trees
-├── boot/          # Kernel and bootloader files
+├── boot/          # Kernel and bootloader files (audited when a boot contract exists)
 ├── dev/           # Device files (devtmpfs)
 ├── proc/          # Process information (procfs)
 └── sys/           # Kernel interface (sysfs)
@@ -48,6 +48,11 @@ For the ADRs behind these decisions, see:
 **sbin merged into bin**: `/sbin` and `/usr/sbin` both resolve to `/usr/bin`. There is no separate `sbin` directory. Root-only tools live in `/usr/bin` like everything else; privilege is enforced by permissions, not path.
 
 **lib64 handling**: On musl systems, `/lib64` is a symlink to `/usr/lib`. On glibc multi-arch systems, `/lib64` may point to `/usr/lib64`.
+
+**Boot ownership follows the contract**: `/boot` is normally host-owned and is
+excluded from audit. A target that declares a `[boot]` contract makes the
+opposite claim; its `/boot` becomes part of the audited system and the declared
+boot paths are treated as known state.
 
 **No /usr/local pollution**: `/usr/local/` is reserved for software manually compiled and installed by the user. Parts managed by Wright must never install files there.
 

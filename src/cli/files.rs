@@ -15,7 +15,7 @@ Examples:
 
 #[derive(Args)]
 #[command(
-    long_about = "List files recorded as owned by deployed parts.\n\nTargets follow the universal plan/output identifier: `plan` or `plan:*` lists every deployed output of a plan, `output` or `plan:output` lists a single output. A bare name matching both a plan and an output is rejected as ambiguous; use an absolute form instead.",
+    long_about = "List files recorded as owned by deployed parts.\n\nTargets follow the universal plan/output identifier: `plan` or `plan:*` lists every deployed output of a plan, `output` or `plan:output` lists a single output. A bare name that is also one of the plan's own outputs selects the plan; a bare name shared with a different plan's output is rejected as ambiguous.",
     after_help = WRIGHT_FILES_AFTER_HELP
 )]
 pub struct FilesArgs {

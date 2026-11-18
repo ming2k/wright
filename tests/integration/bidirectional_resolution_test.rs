@@ -159,10 +159,15 @@ async fn test_forward_chain_contained_by_default() {
         preserve_targets: true,
     };
 
-    let build_set = resolve_build_set(&env.config, vec!["app".to_string()], opts)
-        .await
-        .unwrap()
-        .names;
+    let build_set = resolve_build_set(
+        &env.config,
+        &env.config.general.db_path,
+        vec!["app".to_string()],
+        opts,
+    )
+    .await
+    .unwrap()
+    .names;
 
     assert!(build_set.contains(&"app".to_string()));
     assert!(
@@ -191,10 +196,15 @@ async fn test_forward_chain_depth_1_expansion() {
         preserve_targets: true,
     };
 
-    let build_set = resolve_build_set(&env.config, vec!["app".to_string()], opts)
-        .await
-        .unwrap()
-        .names;
+    let build_set = resolve_build_set(
+        &env.config,
+        &env.config.general.db_path,
+        vec!["app".to_string()],
+        opts,
+    )
+    .await
+    .unwrap()
+    .names;
 
     assert!(build_set.contains(&"app".to_string()));
     assert!(
@@ -223,10 +233,15 @@ async fn test_forward_chain_full_bottom_up_deep_upgrade() {
         preserve_targets: true,
     };
 
-    let build_set = resolve_build_set(&env.config, vec!["app".to_string()], opts)
-        .await
-        .unwrap()
-        .names;
+    let build_set = resolve_build_set(
+        &env.config,
+        &env.config.general.db_path,
+        vec!["app".to_string()],
+        opts,
+    )
+    .await
+    .unwrap()
+    .names;
 
     assert!(build_set.contains(&"app".to_string()));
     assert!(
@@ -255,10 +270,15 @@ async fn test_reverse_dependents_1_hop_blast_radius() {
         preserve_targets: true,
     };
 
-    let build_set = resolve_build_set(&env.config, vec!["app".to_string()], opts)
-        .await
-        .unwrap()
-        .names;
+    let build_set = resolve_build_set(
+        &env.config,
+        &env.config.general.db_path,
+        vec!["app".to_string()],
+        opts,
+    )
+    .await
+    .unwrap()
+    .names;
 
     assert!(build_set.contains(&"app".to_string()));
     assert!(
@@ -287,10 +307,15 @@ async fn test_reverse_dependents_unlimited_depth() {
         preserve_targets: true,
     };
 
-    let build_set = resolve_build_set(&env.config, vec!["app".to_string()], opts)
-        .await
-        .unwrap()
-        .names;
+    let build_set = resolve_build_set(
+        &env.config,
+        &env.config.general.db_path,
+        vec!["app".to_string()],
+        opts,
+    )
+    .await
+    .unwrap()
+    .names;
 
     assert!(build_set.contains(&"app".to_string()));
     assert!(build_set.contains(&"direct_consumer".to_string()));
@@ -316,10 +341,15 @@ async fn test_bidirectional_deep_upstream_with_1_hop_downstream_impact() {
         preserve_targets: true,
     };
 
-    let build_set = resolve_build_set(&env.config, vec!["app".to_string()], opts)
-        .await
-        .unwrap()
-        .names;
+    let build_set = resolve_build_set(
+        &env.config,
+        &env.config.general.db_path,
+        vec!["app".to_string()],
+        opts,
+    )
+    .await
+    .unwrap()
+    .names;
 
     // Target
     assert!(build_set.contains(&"app".to_string()));

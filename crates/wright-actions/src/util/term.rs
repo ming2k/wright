@@ -154,7 +154,7 @@ pub fn truncate_visible(text: &str, max: usize, suffix: &str) -> String {
     out
 }
 
-fn take_width(text: &str, max: usize) -> String {
+pub(crate) fn take_width(text: &str, max: usize) -> String {
     let mut out = String::new();
     let mut width = 0;
     for ch in text.chars() {

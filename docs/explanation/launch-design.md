@@ -71,52 +71,64 @@ wright launch --root /mnt/new @core # uses default plans_dir and folios_dir
    to be mirrored into the target.
 
 3. **Dry run shortcut** — if `--dry-run` was passed, print the resolved
-   plan list, provides, and hook count, then exit without touching the
-   target root or any database.
+   plan list, provides, hook count, and boot contract, then exit without
+   touching the target root or any database. Resolution itself is read-only:
+   a missing target registry is treated as empty, never created.
 
-4. **Skeleton** — create the target directory layout:
+4. **Validate the target** — require a mount point by default
+   (`--allow-directory` for image staging), accept a non-empty directory only
+   when it already carries a Wright marker (`--allow-nonempty` overrides), and
+   check the free-space floor before any work starts.
+
+5. **Skeleton** — create the target directory layout:
    `var/lib/wright/{parts,store,staging,lock,plans,folios,sources}`,
-   `var/log/wright`, `var/tmp/wright`, `etc/wright`.
+   `var/log/wright`, `var/tmp/wright`, `etc/wright/executors`.
 
-5. **Redirect artefact paths** — clone the global config and rewrite
-   `parts_dir`, `store_dir`, `source_dir`, `logs_dir`, and `forge_dir` to
-   point inside the target root.  Plan and folio source dirs stay on the
-   host (their contents are mirrored in the next step).  Build outputs,
-   sealed archives, source downloads, and logs all land in the target.
+6. **Redirect artefact paths** — derive a target-rooted configuration:
+   `parts_dir`, `store_dir`, `source_dir`, `logs_dir`, `ledger_dir`,
+   `forge_dir`, and `db_path` point inside the target. Plan, folio, and
+   executor sources stay on the host; their contents are mirrored in the
+   next step. Build outputs, sealed archives, source downloads, logs, and the
+   registry all land in the target.
 
-6. **Mirror plan and folio sources** — copy each plan directory and
-   every referenced folio file into `<root>/var/lib/wright/plans/` and
-   `<root>/var/lib/wright/folios/`.  Files are transferred only when they
-   differ from the target by size or mtime; entries in the target that no
-   longer exist on the host are removed.  The target stays a faithful
-   mirror of the host's plan tree, restricted to the plans the folio
-   asked for.
+7. **Mirror plan, folio, and executor sources** — copy each plan directory,
+   every referenced folio file, and the host executor directory into the
+   target. Files are transferred only when they differ by size or mtime;
+   entries in the target that no longer exist on the host are removed.
 
-7. **Write target config** — generate `/etc/wright/wright.toml` inside
-   the target, pointing every path at the target-local layout so the
-   deployed system can run `wright install`, `wright upgrade`, or
-   `wright launch` against itself.
+8. **Write target config** — generate `/etc/wright/wright.toml` inside
+   the target, pointing every path at the target-local layout. A target can
+   run `wright install`, `wright upgrade`, or `wright launch` against itself
+   only if a plan (or a hook) also installs the `wright` executable; launch
+   warns when `/usr/bin/wright` is absent.
 
-8. **Pre-register assumptions** — insert each `[[provide]]` entry into
-   the target's fresh `wright.db` so dependency checks pass without
-   Wright attempting to deploy the kernel, host toolchain, or other
-   externals.
+9. **Pre-register assumptions** — insert each `[[provide]]` entry into
+   the target's fresh `wright.db` so dependency checks pass. `provide` is a
+   dependency assertion only: it never provisions files. Boot artifacts
+   belong in `[boot]`, which is verified after deployment.
 
-9. **Build → Package → Merge** — drive the full `resolve → build → package →
-   merge` pipeline (`seal` is an alias of `package`), wave by wave, reusing
-   `wright install`'s engine.
-   Each completed wave is installed into the target before the next wave
-   begins, so a plan's dependencies are already on disk when it enters
-   its `configure` stage. **Plan-level deploy hooks (`pre_install`, `post_install`, etc.) are disabled during this phase**, as they are designed to run natively on the target system (which may not be bootable or compatible with the host environment during `launch`). System configuration must be handled by folio hooks instead.
+10. **Build → Package → Merge** — drive the full `resolve → build → package →
+    merge` pipeline (`seal` is an alias of `package`), wave by wave, reusing
+    `wright install`'s engine. Each completed wave is installed into the target
+    before the next wave begins, so a plan's dependencies are already on disk
+    when it enters its `configure` stage. **Plan-level deploy hooks
+    (`pre_install`, `post_install`, etc.) are disabled during this phase**, as
+    they are transaction-time hooks for a live system. Bootstrap system
+    configuration belongs in folio hooks.
 
-10. **Execute hooks** — run every `[[hook]]` from the folio.  Hooks
-    execute on the host under `sh -c` with both `$WRIGHT_ROOT` and
-    `$ROOT` set to the target root path.  Only `stage = "post-launch"`
-    is recognised; any other stage is a parse error.  Hooks are the
-    extension point for system configuration that cannot be expressed
-    through plan deployment (hostname, locale, service enablement,
-    bootloader installation, …).  Hooks are not sandboxed; they run with
-    the same privileges as `wright`.
+11. **Execute hooks** — run folio hooks in two stages. `post-launch` runs on
+    the host under `sh -c` with `$WRIGHT_ROOT` and `$ROOT`; `finalize` runs
+    inside the target in a private mount namespace with `/dev`, `/proc`, and
+    `/sys` bound, then `chroot`s. `finalize` is the supported place for
+    bootloader installation, initramfs generation, and `fstab` writing. Hooks
+    have a timeout and a completion marker keyed by script and installed plan
+    set; a converged rerun skips them unless `--force` or `once = false`.
+
+12. **Enforce and verify** — with `--exact` or `--prune`, compare the deployed
+    plans against the dependency closure of the folio (and remove extras for
+    `--prune`). Verify the `[boot]` contract, then write
+    `var/lib/wright/system.toml` describing the resolved plans, provenance,
+    provides, boot contract, and wright version.
 
 ## Convergence
 
@@ -126,8 +138,10 @@ not error or duplicate — it converges drift:
 - Plans that are already deployed and match their source definition are skipped.
 - Missing plans are built and installed.
 - Changed plans are rebuilt (build → package → merge).
-- Plan and folio files in the target are re-synced if they differ from the host.
+- Plan, folio, and executor files in the target are re-synced if they differ from the host.
 - Assumed parts already registered are not duplicated.
+- Completed hooks are skipped until the hook script or system identity changes.
+- `--exact`/`--prune` can make the folio a closed-world definition.
 
 This makes launch **re-runnable**.  An interrupted launch (network failure,
 power loss, disk-full) is recovered by re-running the same command.  The
@@ -140,12 +154,15 @@ Every artefact produced by launch lives inside `--root`.  This has three
 consequences:
 
 1. **No host pollution.**  The host's `parts_dir`, `forge_dir`, and `wright.db`
-   are never touched.  Running `wright launch --root /mnt/a @core` and
-   `wright launch --root /mnt/b @desktop` in parallel cannot collide.
+   are never read for target decisions or written by launch. Running
+   `wright launch --root /mnt/a @core` and `wright launch --root /mnt/b @desktop`
+   in parallel cannot collide. Resolution uses the target registry read-only
+   and falls back to an empty in-memory registry when it does not exist yet.
 
-2. **The target is self-contained.**  After unmounting and booting into it, the
-   target can run `wright install`, `wright upgrade`, or `wright launch`
-   directly.  Its plan tree, folios, part store, and database are all local.
+2. **The target is self-contained in package state.**  Its plan tree, folios,
+   executors, part store, and database are local. It can run wright after boot
+   only when a plan or hook installed `/usr/bin/wright`; launch warns when
+   that binary is missing.
 
 3. **Clean teardown.**  Removing the mount point removes every trace of the
    bootstrap.  No host-side databases or archives need manual cleanup.
@@ -166,9 +183,26 @@ everything needed to bootstrap a system.  It replaces the earlier pack format
 pre-built archives — a folio is a build recipe, not a binary bundle.  This means:
 
 - The folio stays current as plans evolve; no separate archive-rebuild step.
-- The same folio can produce a system for any architecture by rebuilding.
+- The same folio can produce a system for any architecture by rebuilding on a
+  matching host.
 - Folios compose: `wright launch --root /mnt/new @base @desktop` layers two
   manifests into one target root.
+- A folio may declare a `[boot]` contract. Launch fails when the declared
+  kernel, initramfs, bootloader, or required paths are absent.
+- With `--exact` or `--prune`, the folio is also a closed-world package set,
+  not only a convergent minimum.
+
+## System Images
+
+`wright image` is a separate operation. It consumes a launched root and its
+`var/lib/wright/system.toml`, excludes build state, and produces either a
+squashfs or a hybrid BIOS/UEFI ISO containing the squashfs, kernel, initramfs,
+and GRUB menu. ISO output requires a complete `[boot]` contract. The image
+manifest records the system manifest, output size, and SHA-256.
+
+An image is a local recovery or inspection artifact. It is not a repository,
+a signed distribution, or a binary cache; see
+[ADR-0023](../adr/0023-parts-as-maintenance-ledger.md).
 
 ## When Not to Use Launch
 
@@ -177,7 +211,8 @@ pre-built archives — a folio is a build recipe, not a binary bundle.  This mea
   Launch expects an empty target root.
 
 - **Installing or upgrading parts on a live system.**  Use `wright install` or
-  `wright upgrade`.  Launch refuses to target `/` and recreates the database.
+  `wright upgrade`.  Launch refuses to target `/` and creates or converges the
+  target database.
 
 - **Just building plans.**  Use `wright build`.  Launch is a full bootstrap
   pipeline, not a build tool.
@@ -186,6 +221,7 @@ pre-built archives — a folio is a build recipe, not a binary bundle.  This mea
 
 - [ADR-0014](../adr/0014-launch-and-pack-format.md) — Original launch + pack design (superseded)
 - [ADR-0015](../adr/0015-folio-manifest-replaces-pack.md) — Folio manifest replaces pack format
+- [ADR-0064](../adr/0064-system-closure-boot-contract-and-image-output.md) — System closure, boot contracts, and image output
 - [How to bootstrap a new system](../how-to/bootstrap-new-system.md)
 - [How to write a folio](../how-to/write-a-folio.md)
 - [Folio manifest reference](../reference/folio-manifest.md)

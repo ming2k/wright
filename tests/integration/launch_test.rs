@@ -1,5 +1,6 @@
 use std::fs;
 use std::path::PathBuf;
+use std::process::Command;
 
 use wright::config::GlobalConfig;
 use wright::database::InstalledDb;
@@ -101,6 +102,11 @@ fn folio_req(path: PathBuf, dry_run: bool, force: bool) -> LaunchRequest {
         force,
         fresh: false,
         no_cache: false,
+        allow_directory: true,
+        allow_nonempty: true,
+        min_free_mib: 0,
+        exact: false,
+        prune: false,
     }
 }
 
@@ -121,6 +127,11 @@ fn targets_req(
         force,
         fresh: false,
         no_cache: false,
+        allow_directory: true,
+        allow_nonempty: true,
+        min_free_mib: 0,
+        exact: false,
+        prune: false,
     }
 }
 
@@ -263,6 +274,11 @@ async fn no_cache_launch_purges_only_the_target_root() {
             force: false,
             fresh: false,
             no_cache: true,
+            allow_directory: true,
+            allow_nonempty: true,
+            min_free_mib: 0,
+            exact: false,
+            prune: false,
         },
         &config,
         &temp.path().join("target-db.db"),
@@ -740,7 +756,7 @@ async fn target_wright_toml_loads_clean() {
     .unwrap();
 
     let root_dir = temp.path().join("target");
-    let db_path = temp.path().join("target.db");
+    let db_path = root_dir.join("var/lib/wright/wright.db");
 
     launch::execute_launch(
         folio_req(folio_path, false, false),
@@ -829,4 +845,496 @@ async fn force_rebuild_succeeds() {
     .await
     .unwrap();
     assert!(root_dir.join("usr/share/force-plan").exists());
+}
+
+#[tokio::test]
+async fn host_database_state_does_not_leak_into_launch_resolution() {
+    let temp = tempfile::tempdir().unwrap();
+    let config = test_config(temp.path());
+    write_plan(&config.general.plans_dir, "host-provided");
+
+    // Simulate the trap: the host already satisfies the plan name. A target
+    // launch must ignore that state and install into the empty target.
+    let host_db = InstalledDb::open(&config.general.db_path, None)
+        .await
+        .unwrap();
+    host_db
+        .provide_part("host-provided", "1.0.0")
+        .await
+        .unwrap();
+    drop(host_db);
+
+    let folio_path = temp.path().join("host-db.toml");
+    fs::write(
+        &folio_path,
+        folio_content("host-db", "1", &["host-provided"], &FolioOpts::default()),
+    )
+    .unwrap();
+
+    let root_dir = temp.path().join("target");
+    let target_db = temp.path().join("target-db.db");
+    launch::execute_launch(
+        folio_req(folio_path, false, false),
+        &config,
+        &target_db,
+        &root_dir,
+        0,
+        false,
+    )
+    .await
+    .unwrap();
+
+    assert!(
+        root_dir.join("usr/share/host-provided").exists(),
+        "target install must not be skipped because the host DB knows the name"
+    );
+}
+
+#[test]
+fn dry_run_through_cli_does_not_create_target_or_host_database() {
+    let temp = tempfile::tempdir().unwrap();
+    let plans = temp.path().join("plans");
+    write_plan(&plans, "dry-plan");
+
+    let parts = temp.path().join("parts");
+    let store = temp.path().join("store");
+    let sources = temp.path().join("sources");
+    let logs = temp.path().join("logs");
+    let forge = temp.path().join("forge");
+    let executors = temp.path().join("executors");
+    for dir in [&parts, &store, &sources, &logs, &forge, &executors] {
+        fs::create_dir_all(dir).unwrap();
+    }
+    let host_db = temp.path().join("host.db");
+    let config_path = temp.path().join("wright.toml");
+    fs::write(
+        &config_path,
+        format!(
+            r#"[general]
+arch = "x86_64"
+plans_dir = "{}"
+folios_dir = "{}"
+parts_dir = "{}"
+store_dir = "{}"
+source_dir = "{}"
+db_path = "{}"
+logs_dir = "{}"
+ledger_dir = "{}"
+executors_dir = "{}"
+
+[build]
+forge_dir = "{}"
+default_isolation = "none"
+"#,
+            plans.display(),
+            temp.path().join("folios").display(),
+            parts.display(),
+            store.display(),
+            sources.display(),
+            host_db.display(),
+            logs.display(),
+            temp.path().join("ledger").display(),
+            executors.display(),
+            forge.display(),
+        ),
+    )
+    .unwrap();
+    fs::create_dir_all(temp.path().join("folios")).unwrap();
+
+    let root = temp.path().join("target");
+    let output = Command::new(env!("CARGO_BIN_EXE_wright"))
+        .arg("--config")
+        .arg(&config_path)
+        .args(["launch", "--root"])
+        .arg(&root)
+        .args(["--plans"])
+        .arg(&plans)
+        .args(["--dry-run", "dry-plan"])
+        .output()
+        .unwrap();
+
+    assert!(
+        output.status.success(),
+        "dry-run failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(!root.exists(), "dry-run must not create the target root");
+    assert!(
+        !host_db.exists(),
+        "dry-run must not create the host database"
+    );
+}
+
+#[tokio::test]
+async fn post_launch_hooks_are_once_and_force_reruns_them() {
+    let temp = tempfile::tempdir().unwrap();
+    let config = test_config(temp.path());
+    write_plan(&config.general.plans_dir, "hook-plan");
+
+    let folio_path = temp.path().join("hook.toml");
+    fs::write(
+        &folio_path,
+        folio_content(
+            "hook",
+            "1",
+            &["hook-plan"],
+            &FolioOpts {
+                hooks: &["echo run >> $ROOT/hook.log"],
+                ..Default::default()
+            },
+        ),
+    )
+    .unwrap();
+
+    let root_dir = temp.path().join("target");
+    let db_path = temp.path().join("target-db.db");
+    for force in [false, false, true] {
+        launch::execute_launch(
+            folio_req(folio_path.clone(), false, force),
+            &config,
+            &db_path,
+            &root_dir,
+            0,
+            false,
+        )
+        .await
+        .unwrap();
+    }
+
+    let lines = fs::read_to_string(root_dir.join("hook.log")).unwrap();
+    assert_eq!(
+        lines.lines().count(),
+        2,
+        "the hook runs once, is skipped on convergence, and runs again under --force"
+    );
+}
+
+#[tokio::test]
+async fn boot_contract_is_written_and_enforced() {
+    let temp = tempfile::tempdir().unwrap();
+    let config = test_config(temp.path());
+    write_plan(&config.general.plans_dir, "boot-plan");
+
+    let root_dir = temp.path().join("target");
+    let db_path = temp.path().join("target-db.db");
+
+    let missing = temp.path().join("missing-boot.toml");
+    fs::write(
+        &missing,
+        r#"[folio]
+name = "missing"
+version = "1"
+plans = ["boot-plan"]
+
+[boot]
+kernel = "/boot/vmlinuz"
+"#,
+    )
+    .unwrap();
+    let error = launch::execute_launch(
+        folio_req(missing, false, false),
+        &config,
+        &db_path,
+        &root_dir,
+        0,
+        false,
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        format!("{error}").contains("boot contract is not satisfied"),
+        "{error}"
+    );
+
+    let good = temp.path().join("good-boot.toml");
+    fs::write(
+        &good,
+        r#"[folio]
+name = "good"
+version = "1"
+plans = ["boot-plan"]
+
+[boot]
+kernel = "/boot/vmlinuz"
+required_paths = ["/etc/fstab"]
+
+[[hook]]
+stage = "post-launch"
+script = "mkdir -p $ROOT/boot && printf kernel > $ROOT/boot/vmlinuz && printf fstab > $ROOT/etc/fstab"
+"#,
+    )
+    .unwrap();
+    launch::execute_launch(
+        folio_req(good, false, false),
+        &config,
+        &db_path,
+        &root_dir,
+        0,
+        false,
+    )
+    .await
+    .unwrap();
+    assert!(root_dir.join("etc/wright/boot.toml").is_file());
+    let system_manifest = wright::part::system::SystemManifest::load(&root_dir)
+        .unwrap()
+        .unwrap();
+    assert_eq!(system_manifest.name, "good");
+    assert_eq!(system_manifest.plans[0].name, "boot-plan");
+
+    let target_config = config.rooted_for_target(&root_dir);
+    let db = wright::database::ReadOnlyDb::open_read_only(&db_path)
+        .await
+        .unwrap();
+    wright::operations::doctor::execute_doctor(&db, &root_dir, &target_config)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn non_mountpoint_target_requires_allow_directory() {
+    let temp = tempfile::tempdir().unwrap();
+    let config = test_config(temp.path());
+    write_plan(&config.general.plans_dir, "safety-plan");
+    let folio_path = temp.path().join("safety.toml");
+    fs::write(
+        &folio_path,
+        folio_content("safety", "1", &["safety-plan"], &FolioOpts::default()),
+    )
+    .unwrap();
+
+    let root_dir = temp.path().join("target");
+    fs::create_dir_all(&root_dir).unwrap();
+    let db_path = temp.path().join("target-db.db");
+    let mut request = folio_req(folio_path, false, false);
+    request.allow_directory = false;
+    request.min_free_mib = 0;
+    let error = launch::execute_launch(request, &config, &db_path, &root_dir, 0, false)
+        .await
+        .unwrap_err();
+    assert!(format!("{error}").contains("not a mount point"), "{error}");
+}
+
+#[tokio::test]
+async fn resolution_does_not_create_a_missing_database() {
+    let temp = tempfile::tempdir().unwrap();
+    let config = test_config(temp.path());
+    write_plan(&config.general.plans_dir, "resolve-only");
+    assert!(!config.general.db_path.exists());
+
+    let resolved = wright::resolve::resolve_build_set(
+        &config,
+        &config.general.db_path,
+        vec!["resolve-only".to_string()],
+        wright::resolve::ResolveOptions {
+            match_policies: vec![wright::resolve::MatchPolicy::Outdated],
+            include_targets: true,
+            preserve_targets: false,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(resolved.names, vec!["resolve-only".to_string()]);
+    assert!(
+        !config.general.db_path.exists(),
+        "resolution is read-only and must not create the registry"
+    );
+}
+
+#[tokio::test]
+async fn exact_and_prune_make_the_folio_closed_world() {
+    let temp = tempfile::tempdir().unwrap();
+    let config = test_config(temp.path());
+    write_plan(&config.general.plans_dir, "keep-a");
+    write_plan(&config.general.plans_dir, "keep-b");
+
+    let root_dir = temp.path().join("target");
+    let db_path = temp.path().join("target-db.db");
+
+    let first = temp.path().join("first.toml");
+    fs::write(
+        &first,
+        folio_content(
+            "first",
+            "1",
+            &["keep-a"],
+            &FolioOpts {
+                assumes: &[("stale-provide", "1")],
+                ..Default::default()
+            },
+        ),
+    )
+    .unwrap();
+    launch::execute_launch(
+        folio_req(first, false, false),
+        &config,
+        &db_path,
+        &root_dir,
+        0,
+        false,
+    )
+    .await
+    .unwrap();
+
+    let second = temp.path().join("second.toml");
+    fs::write(
+        &second,
+        folio_content("second", "1", &["keep-b"], &FolioOpts::default()),
+    )
+    .unwrap();
+
+    let mut exact = folio_req(second.clone(), false, false);
+    exact.exact = true;
+    let error = launch::execute_launch(exact, &config, &db_path, &root_dir, 0, false)
+        .await
+        .unwrap_err();
+    assert!(
+        format!("{error}").contains("outside the folio closure"),
+        "{error}"
+    );
+
+    let mut prune = folio_req(second, false, false);
+    prune.prune = true;
+    launch::execute_launch(prune, &config, &db_path, &root_dir, 0, false)
+        .await
+        .unwrap();
+    assert!(!root_dir.join("usr/share/keep-a").exists());
+    assert!(root_dir.join("usr/share/keep-b").exists());
+    let db = InstalledDb::open(&db_path, None).await.unwrap();
+    assert!(
+        db.get_part("stale-provide").await.unwrap().is_none(),
+        "prune must also remove stale external provides"
+    );
+}
+
+#[tokio::test]
+async fn foreign_nonempty_target_requires_allow_nonempty() {
+    let temp = tempfile::tempdir().unwrap();
+    let config = test_config(temp.path());
+    write_plan(&config.general.plans_dir, "nonempty-plan");
+    let folio_path = temp.path().join("nonempty.toml");
+    fs::write(
+        &folio_path,
+        folio_content("nonempty", "1", &["nonempty-plan"], &FolioOpts::default()),
+    )
+    .unwrap();
+
+    let root_dir = temp.path().join("target");
+    fs::create_dir_all(&root_dir).unwrap();
+    fs::write(root_dir.join("keep.txt"), b"user data").unwrap();
+    let mut request = folio_req(folio_path, false, false);
+    request.allow_nonempty = false;
+    request.min_free_mib = 0;
+    let error = launch::execute_launch(
+        request,
+        &config,
+        &temp.path().join("target-db.db"),
+        &root_dir,
+        0,
+        false,
+    )
+    .await
+    .unwrap_err();
+    assert!(format!("{error}").contains("not empty"), "{error}");
+    assert_eq!(fs::read(root_dir.join("keep.txt")).unwrap(), b"user data");
+}
+
+#[test]
+fn cli_rejects_an_unmounted_target_without_creating_state() {
+    let test = super::support::TestRoot::new();
+    write_plan(&test.dir.path().join("plans"), "unmounted-plan");
+    let target = test.dir.path().join("fresh-target");
+
+    let output = Command::new(env!("CARGO_BIN_EXE_wright"))
+        .arg("--config")
+        .arg(&test.config)
+        .args(["launch", "--root"])
+        .arg(&target)
+        .arg("--plans")
+        .arg(test.dir.path().join("plans"))
+        .arg("unmounted-plan")
+        .output()
+        .unwrap();
+
+    assert!(!output.status.success());
+    assert!(
+        !target.exists(),
+        "an invalid target must not be created before validation"
+    );
+    assert!(!test.db_path.exists(), "host registry must not be touched");
+}
+
+#[test]
+fn remove_dry_run_does_not_create_a_missing_registry() {
+    let test = super::support::TestRoot::new();
+    let target = test.dir.path().join("target-root");
+    let output = Command::new(env!("CARGO_BIN_EXE_wright"))
+        .arg("--config")
+        .arg(&test.config)
+        .args(["remove", "--root"])
+        .arg(&target)
+        .args(["--dry-run", "missing"])
+        .output()
+        .unwrap();
+
+    assert!(!output.status.success());
+    assert!(!target.exists(), "dry-run must not create the target root");
+    assert!(
+        !target.join("var/lib/wright/wright.db").exists(),
+        "dry-run must not create the target registry"
+    );
+}
+
+#[tokio::test]
+async fn target_plan_and_folio_mirror_prunes_stale_sources() {
+    let temp = tempfile::tempdir().unwrap();
+    let config = test_config(temp.path());
+    write_plan(&config.general.plans_dir, "mirror-a");
+    write_plan(&config.general.plans_dir, "mirror-b");
+
+    let root_dir = temp.path().join("target");
+    let db_path = temp.path().join("target-db.db");
+    let first = temp.path().join("first.toml");
+    fs::write(
+        &first,
+        folio_content("first", "1", &["mirror-a"], &FolioOpts::default()),
+    )
+    .unwrap();
+    launch::execute_launch(
+        folio_req(first, false, false),
+        &config,
+        &db_path,
+        &root_dir,
+        0,
+        false,
+    )
+    .await
+    .unwrap();
+    assert!(root_dir.join("var/lib/wright/folios/first.toml").exists());
+
+    // Remove mirror-a's source and launch a second folio. The target mirror
+    // must drop the stale plan source and stale folio file.
+    fs::remove_dir_all(config.general.plans_dir.join("mirror-a")).unwrap();
+    let second = temp.path().join("second.toml");
+    fs::write(
+        &second,
+        folio_content("second", "1", &["mirror-b"], &FolioOpts::default()),
+    )
+    .unwrap();
+    launch::execute_launch(
+        folio_req(second, false, false),
+        &config,
+        &db_path,
+        &root_dir,
+        0,
+        false,
+    )
+    .await
+    .unwrap();
+
+    assert!(!root_dir.join("var/lib/wright/plans/mirror-a").exists());
+    assert!(root_dir.join("var/lib/wright/plans/mirror-b").exists());
+    assert!(!root_dir.join("var/lib/wright/folios/first.toml").exists());
+    assert!(root_dir.join("var/lib/wright/folios/second.toml").exists());
 }

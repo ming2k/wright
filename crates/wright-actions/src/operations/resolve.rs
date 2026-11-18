@@ -8,6 +8,7 @@ use crate::resolve::{
 };
 
 pub struct ResolveRequest {
+    pub db_path: std::path::PathBuf,
     pub targets: Vec<String>,
     pub deps: DepDomain,
     pub rdeps: DepDomain,
@@ -20,6 +21,7 @@ pub struct ResolveRequest {
 
 pub async fn execute_resolve(request: ResolveRequest, config: &GlobalConfig) -> Result<()> {
     let ResolveRequest {
+        db_path,
         targets,
         deps,
         rdeps,
@@ -32,6 +34,7 @@ pub async fn execute_resolve(request: ResolveRequest, config: &GlobalConfig) -> 
     let graph_domain = deps | rdeps;
     let mut resolved = resolve_build_set(
         config,
+        &db_path,
         targets,
         ResolveOptions {
             deps,

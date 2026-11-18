@@ -63,9 +63,30 @@ pub struct LaunchArgs {
     #[arg(long)]
     pub no_cache: bool,
 
-    /// Target root directory to fill (required, e.g. /mnt/new; pass '/' explicitly for the live system).
+    /// Target root directory to fill (required, e.g. /mnt/new).
     #[arg(long, required = true, value_name = "DIR")]
     pub root: Option<PathBuf>,
+
+    /// Permit a plain directory that is not a mount point (image staging and
+    /// tests). Production targets should be mounted first.
+    #[arg(long)]
+    pub allow_directory: bool,
+
+    /// Permit a non-empty directory that is not already a Wright target.
+    #[arg(long)]
+    pub allow_nonempty: bool,
+
+    /// Minimum free space required before launching, in MiB (0 disables).
+    #[arg(long, default_value_t = 64, value_name = "MIB")]
+    pub min_free_mib: u64,
+
+    /// Fail if the target contains deployed plans outside the folio closure.
+    #[arg(long)]
+    pub exact: bool,
+
+    /// Remove deployed plans outside the folio closure, then verify exactness.
+    #[arg(long)]
+    pub prune: bool,
 }
 
 #[cfg(with_handlers)]
@@ -88,8 +109,13 @@ pub async fn run(args: LaunchArgs, ctx: &Context<'_>) -> Result<()> {
             force: args.force,
             fresh: args.fresh,
             no_cache: args.no_cache,
+            allow_directory: args.allow_directory,
+            allow_nonempty: args.allow_nonempty,
+            min_free_mib: args.min_free_mib,
+            exact: args.exact,
+            prune: args.prune,
         },
-        ctx.config,
+        ctx.config(),
         &ctx.db_path,
         &ctx.root_dir,
         ctx.verbose,

@@ -24,6 +24,11 @@ pub struct FolioManifest {
     /// Hooks executed after all plans are built and deployed.
     #[serde(default, rename = "hook")]
     pub hooks: Vec<Hook>,
+
+    /// Optional boot contract. When present, launch verifies that every
+    /// declared artifact exists inside the target before reporting success.
+    #[serde(default)]
+    pub boot: Option<BootManifest>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -46,14 +51,35 @@ pub struct FolioProvide {
 
 /// A shell script executed at a fixed stage of `wright launch`.
 ///
-/// Hooks run on the host with both `$WRIGHT_ROOT` and `$ROOT` set to the
-/// target root path.  Scripts run unsandboxed with the same privileges as
-/// the `wright` process.
+/// `post-launch` hooks run on the host with `$WRIGHT_ROOT` and `$ROOT` set to
+/// the target root. They are for host-side orchestration only.
+///
+/// `finalize` hooks run inside the target root (chroot) after every plan has
+/// been deployed. They are the place for bootloader installation, initramfs
+/// generation, fstab writing, and other operations that must execute with the
+/// target's own tools. Both stages are unsandboxed with the privileges of the
+/// `wright` process; `finalize` additionally requires root.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Hook {
     pub stage: HookStage,
     pub script: String,
+    /// Wall-clock limit in seconds. Defaults to ten minutes.
+    #[serde(default = "default_hook_timeout")]
+    pub timeout: u64,
+    /// When true (the default), a successful run is recorded against the hook
+    /// script and the installed plan set, and is skipped on a converged rerun.
+    /// Set to false for hooks that must run on every launch.
+    #[serde(default = "default_true")]
+    pub once: bool,
+}
+
+fn default_hook_timeout() -> u64 {
+    600
+}
+
+fn default_true() -> bool {
+    true
 }
 
 /// Supported hook stages. Unknown values are a parse error.
@@ -61,8 +87,150 @@ pub struct Hook {
 #[serde(rename_all = "kebab-case")]
 pub enum HookStage {
     /// Runs after every plan in the folio has been built, sealed, and
-    /// deployed into the target root.
+    /// deployed into the target root. Executes on the host with `$ROOT` set.
     PostLaunch,
+    /// Runs inside the target root after all plans are deployed. Executes with
+    /// the target's own `/bin/sh`, `/dev`, `/proc`, and `/sys`.
+    Finalize,
+}
+
+/// A boot contract for a target that is expected to boot on its own.
+///
+/// Paths are absolute inside the target root. `kernel` and every `initramfs`
+/// entry must be non-empty regular files; `bootloader` and `required_paths`
+/// may be files or directories. Launch refuses to report success when a
+/// declared artifact is missing or empty.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BootManifest {
+    #[serde(default)]
+    pub kernel: Option<String>,
+    #[serde(default)]
+    pub initramfs: Vec<String>,
+    #[serde(default)]
+    pub bootloader: Option<String>,
+    #[serde(default)]
+    pub required_paths: Vec<String>,
+    #[serde(default)]
+    pub cmdline: Option<String>,
+}
+
+impl BootManifest {
+    fn target_path(root: &Path) -> PathBuf {
+        root.join("etc/wright/boot.toml")
+    }
+
+    /// Load the contract stored in a launched target, if any.
+    pub fn load_from_target(root: &Path) -> Result<Option<Self>> {
+        let path = Self::target_path(root);
+        if !path.is_file() {
+            return Ok(None);
+        }
+        let raw = std::fs::read_to_string(&path).map_err(|e| {
+            WrightError::context(
+                format!("failed to read boot contract {}", path.display()),
+                e,
+            )
+        })?;
+        let manifest: Self = toml::from_str(&raw).map_err(|e| {
+            WrightError::context(format!("invalid boot contract {}", path.display()), e)
+        })?;
+        Ok(Some(manifest))
+    }
+
+    /// Persist this contract inside the target.
+    pub fn save_to_target(&self, root: &Path) -> Result<()> {
+        let path = Self::target_path(root);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| {
+                WrightError::context(
+                    format!(
+                        "failed to create boot contract directory {}",
+                        parent.display()
+                    ),
+                    e,
+                )
+            })?;
+        }
+        let content = toml::to_string_pretty(self)
+            .map_err(|e| WrightError::context("serialize boot contract", e))?;
+        std::fs::write(&path, content).map_err(|e| {
+            WrightError::context(
+                format!("failed to write boot contract {}", path.display()),
+                e,
+            )
+        })
+    }
+
+    /// Remove a stale contract from a target.
+    pub fn remove_from_target(root: &Path) -> Result<()> {
+        let path = Self::target_path(root);
+        if path.exists() {
+            std::fs::remove_file(&path).map_err(|e| {
+                WrightError::context(
+                    format!("failed to remove boot contract {}", path.display()),
+                    e,
+                )
+            })?;
+        }
+        Ok(())
+    }
+
+    /// Return one message per unsatisfied requirement. An empty vector means
+    /// the contract holds.
+    pub fn verify(&self, root: &Path) -> Vec<String> {
+        let mut issues = Vec::new();
+        let entries = self.required_entries();
+        if entries.is_empty() {
+            return vec![
+                "[boot] declares no kernel, initramfs, bootloader, or required_paths".to_string(),
+            ];
+        }
+        for (path, must_be_file) in entries {
+            if !path.starts_with('/') {
+                issues.push(format!(
+                    "{path}: boot contract paths must be absolute inside the target"
+                ));
+                continue;
+            }
+            let relative = path.trim_start_matches('/');
+            if relative.is_empty() {
+                issues.push("empty path in [boot]".to_string());
+                continue;
+            }
+            let full = root.join(relative);
+            match std::fs::metadata(&full) {
+                Ok(meta) if must_be_file && !meta.is_file() => {
+                    issues.push(format!("{path}: expected a file"));
+                }
+                Ok(meta) if must_be_file && meta.len() == 0 => {
+                    issues.push(format!("{path}: file is empty"));
+                }
+                Ok(_) => {}
+                Err(e) => issues.push(format!("{path}: {e}")),
+            }
+        }
+        issues
+    }
+
+    /// Every path the contract requires, with whether it must be a non-empty
+    /// regular file (kernel/initramfs) or may be a directory (ESP, boot tree).
+    pub fn required_entries(&self) -> Vec<(&str, bool)> {
+        let mut entries = Vec::new();
+        if let Some(kernel) = self.kernel.as_deref() {
+            entries.push((kernel, true));
+        }
+        for initramfs in &self.initramfs {
+            entries.push((initramfs.as_str(), true));
+        }
+        if let Some(bootloader) = self.bootloader.as_deref() {
+            entries.push((bootloader, false));
+        }
+        for path in &self.required_paths {
+            entries.push((path.as_str(), false));
+        }
+        entries
+    }
 }
 
 impl FolioManifest {
@@ -105,6 +273,8 @@ pub struct Expansion {
     pub provides: Vec<FolioProvide>,
     /// Hooks collected from every referenced folio.
     pub hooks: Vec<Hook>,
+    /// Boot contract collected from a folio, if one was declared.
+    pub boot: Option<BootManifest>,
     /// Paths of folio files that were resolved (for syncing into a target).
     pub referenced: Vec<PathBuf>,
 }
@@ -134,6 +304,15 @@ pub fn expand(targets: &[String], folio_dirs: &[PathBuf]) -> Result<Expansion> {
                 out.plans.extend(manifest.folio.plans);
                 out.provides.extend(manifest.provides);
                 out.hooks.extend(manifest.hooks);
+                if let Some(boot) = manifest.boot {
+                    if out.boot.is_some() {
+                        return Err(err(
+                            "multiple folios declare a [boot] contract; exactly one is allowed"
+                                .to_string(),
+                        ));
+                    }
+                    out.boot = Some(boot);
+                }
                 out.referenced.push(path);
             }
             None => out.plans.push(target.clone()),
@@ -224,6 +403,72 @@ script = "true"
         )
         .unwrap_err();
         assert!(format!("{err}").contains("pre-launch"), "{err}");
+    }
+
+    #[test]
+    fn parses_boot_contract_and_hook_defaults() {
+        let manifest = FolioManifest::parse(
+            r#"
+[folio]
+name = "rescue"
+version = "1"
+plans = ["base"]
+
+[boot]
+kernel = "/boot/vmlinuz"
+initramfs = ["/boot/initramfs.img"]
+bootloader = "/boot/efi"
+required_paths = ["/etc/fstab"]
+cmdline = "quiet"
+
+[[hook]]
+stage = "finalize"
+script = "grub-install"
+"#,
+        )
+        .unwrap();
+        let boot = manifest.boot.unwrap();
+        assert_eq!(boot.kernel.as_deref(), Some("/boot/vmlinuz"));
+        assert_eq!(boot.initramfs, vec!["/boot/initramfs.img"]);
+        assert_eq!(manifest.hooks[0].stage, HookStage::Finalize);
+        assert!(manifest.hooks[0].once, "hooks run once by default");
+        assert_eq!(manifest.hooks[0].timeout, 600);
+    }
+
+    #[test]
+    fn boot_contract_verifies_files_directories_and_emptiness() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::create_dir_all(root.join("boot/efi")).unwrap();
+        std::fs::create_dir_all(root.join("etc")).unwrap();
+        std::fs::write(root.join("boot/vmlinuz"), b"kernel").unwrap();
+        std::fs::write(root.join("etc/fstab"), b"fstab").unwrap();
+
+        let boot = BootManifest {
+            kernel: Some("/boot/vmlinuz".into()),
+            initramfs: vec!["/boot/initramfs.img".into()],
+            bootloader: Some("/boot/efi".into()),
+            required_paths: vec!["/etc/fstab".into()],
+            cmdline: None,
+        };
+        let issues = boot.verify(root);
+        assert_eq!(issues.len(), 1, "{issues:?}");
+        assert!(issues[0].contains("initramfs.img"));
+
+        std::fs::write(root.join("boot/initramfs.img"), b"").unwrap();
+        let issues = boot.verify(root);
+        assert!(issues.iter().any(|issue| issue.contains("empty")));
+
+        boot.save_to_target(root).unwrap();
+        assert_eq!(
+            BootManifest::load_from_target(root)
+                .unwrap()
+                .unwrap()
+                .kernel,
+            boot.kernel
+        );
+        BootManifest::remove_from_target(root).unwrap();
+        assert!(BootManifest::load_from_target(root).unwrap().is_none());
     }
 
     #[test]

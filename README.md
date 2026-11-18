@@ -19,6 +19,8 @@ See [Distribution Model](docs/explanation/distribution-model.md).
 - Transactional install / upgrade / remove
 - Local part inventory for reuse and rollback
 - Source-first maintenance through wave-aware `wright install`
+- Target-root provisioning with `wright launch`, including boot contracts and target-context finalize hooks
+- Local rescue-image packaging with `wright image` (squashfs or hybrid BIOS/UEFI ISO)
 
 ## Build
 

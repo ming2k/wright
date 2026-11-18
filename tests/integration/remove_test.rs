@@ -549,12 +549,22 @@ async fn test_execute_remove_force_allows_removing_depended_part() {
         false,
         false,
         false,
+        false,
         root.path(),
     )
     .await;
     assert!(res_unforced.is_err());
-    let err_str = res_unforced.unwrap_err().to_string();
-    assert!(err_str.contains("cannot remove: hello (required by consumer-app)"));
+    let err = res_unforced.unwrap_err();
+    let wright::error::WrightError::Diagnostic(diagnostic) = &err else {
+        panic!("expected a structured diagnostic, got: {err}");
+    };
+    let note = diagnostic.diagnostic.notes.join("\n");
+    assert!(
+        note.contains("hello (required by consumer-app)"),
+        "blocker note missing: {note}"
+    );
+    let help = diagnostic.diagnostic.help.as_deref().unwrap_or_default();
+    assert!(help.contains("--recursive"), "action help missing: {help}");
     assert!(db.get_part("hello").await.unwrap().is_some());
 
     // Removing 'hello' WITH force must succeed and remove it cleanly
@@ -562,6 +572,7 @@ async fn test_execute_remove_force_allows_removing_depended_part() {
         &db,
         &["hello"],
         true,
+        false,
         false,
         false,
         false,

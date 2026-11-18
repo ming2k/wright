@@ -36,6 +36,6 @@ pub struct StorageArgs {
 pub async fn run(args: StorageArgs, ctx: &Context<'_>) -> Result<()> {
     // Best-effort: a damaged registry must not hide the filesystem accounting.
     let db = ctx.open_read_only().await.ok();
-    crate::operations::storage::execute_storage(ctx.config, &ctx.db_path, db.as_ref(), args.json)
+    crate::operations::storage::execute_storage(ctx.config(), &ctx.db_path, db.as_ref(), args.json)
         .await
 }

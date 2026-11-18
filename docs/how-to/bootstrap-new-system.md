@@ -10,7 +10,10 @@ For the design rationale, see [Launch Design](../explanation/launch-design.md).
 
 Before launching, prepare the target root yourself: partition the disk, format
 it, and mount it (e.g. at `/mnt/new`).  `wright launch` does not partition
-disks — it fills a mounted root.
+disks — it fills a mounted root. By default `--root` must be a mount point; use
+`--allow-directory` only for image staging or tests. A non-empty directory that
+is not already a Wright target requires `--allow-nonempty`; a fresh ext4
+`lost+found` directory is ignored.
 
 If the target is hosted on infrastructure that supplies a kernel and bootloader
 (VPS, container image), declare those as `[[provide]]` entries in your folio so
@@ -88,6 +91,11 @@ done
 """
 ```
 
+Declaring `linux` as provided means the kernel lives outside the target root
+(a VPS or container). A self-booting bare-metal target instead needs a kernel
+plan, a `finalize` hook, and a `[boot]` contract; see
+[How to write a folio](write-a-folio.md).
+
 See [How to write a folio](write-a-folio.md) for the complete folio format.
 
 ## Strategy 2: Launch from Folio References
@@ -139,20 +147,27 @@ useful for testing a small set of plans in isolation before writing a folio.
 
 Regardless of the strategy, `wright launch` runs the same sequence:
 
-1. Refuses `/` as the target root.
+1. Refuses `/` as the target root and validates the target (mount point,
+   non-empty policy, free space).
 2. Creates the target directory skeleton (`var/lib/wright/`, `etc/wright/`,
    `var/log/wright/`).
-3. Redirects `forge_dir` and `parts_dir` under the target root — no host
-   pollution.
-4. Copies plan directories and referenced folio manifests into the target by
-   comparing mtime and size; removes entries in the target that no longer
-   exist on the host.
+3. Redirects the registry, `forge_dir`, `parts_dir`, source cache, logs, and
+   ledger under the target root — no host pollution, and resolution reads the
+   target registry, not the host's.
+4. Copies plan directories, referenced folio manifests, and the executor
+   directory into the target by comparing size, mtime, and content bytes;
+   removes entries in the target that no longer exist on the host.
 5. Writes `/etc/wright/wright.toml` inside the target, pointing all paths at
-   target-local directories.
+   target-local directories. The target can run wright itself only if a plan
+   installs a binary built for its architecture and libc; a host glibc binary
+   is not sufficient for a musl target.
 6. Pre-registers `[[provide]]` entries from folios in the target database.
+   `provide` is a dependency assertion; it does not copy files.
 7. Drives the full `resolve → build → package → merge` pipeline wave by wave.
-8. Runs `[[hook]]` post-launch scripts (hostname, timezone, locale, service
-   enablement).
+8. Runs `post-launch` hooks on the host and `finalize` hooks inside the target
+   (hostname, locale, services, bootloader, initramfs, fstab).
+9. With `--exact`/`--prune`, enforces the folio as a closed-world plan set.
+10. Verifies the `[boot]` contract and writes `var/lib/wright/system.toml`.
 
 After launch, the target has a fully populated `wright.db`.  Running
 `wright list --root /mnt/new` shows every installed part with its origin.
@@ -211,7 +226,42 @@ wright doctor --root /mnt/new
 wright check --root /mnt/new
 ```
 
-All three should report clean immediately after a successful launch.
+All three should report clean immediately after a successful launch. Boot
+contracts are verified by `doctor`; a target without one is treated as a
+userspace-only system.
+
+## Building a Rescue Image
+
+Once a target root is launched and its boot contract is satisfied, package it
+without rebuilding:
+
+```bash
+wright image --root /mnt/staging --format squashfs --output rescue.squashfs
+wright image --root /mnt/staging --format iso --output rescue.iso
+```
+
+ISO output requires `mksquashfs` and `grub-mkrescue` on the host. Build state
+(`parts`, `store`, `sources`, ledger, hook markers, workshop, logs) is excluded
+unless `--keep-build-state` is passed. The image manifest is written next to
+the output and records the system manifest plus the output SHA-256.
+
+`wright image` packages the root; it does not synthesize a live initramfs. The
+`[boot]` contract must point at a kernel and an initramfs that can mount the
+squashfs (for example a dracut live image) and `cmdline` must describe how it
+does so. The default command line is `root=live:CDLABEL=<label>`.
+
+A plain live ISO has a read-only squashfs root. Rescue tools work, but wright's
+registry, locks, and build state need a writable location; if you intend to
+run wright from the live system, boot with a tmpfs/overlay or a persistent
+partition. For a persistent rescue USB, launching directly onto the mounted
+USB is simpler than a live image.
+
+`wright image` does not sign the ISO or its kernel/GRUB. Secure Boot targets
+need a signed shim/GRUB chain or Secure Boot disabled.
+
+For a persistent rescue USB, prefer launching directly onto the mounted USB
+and maintaining it with `wright upgrade`; see
+[Launch Design](../explanation/launch-design.md#system-images).
 
 ## Inspecting the Target
 
@@ -238,10 +288,34 @@ depend on the environment:
 
 **Bare metal / VM:**
 
-```bash
-# Install a bootloader (Wright does not deploy one — assume it or install separately)
-# Then configure fstab, reboot, and select the new entry in the boot menu.
+Declare a `[boot]` contract in the folio and install the bootloader in a
+`finalize` hook. Launch then fails unless the declared kernel, initramfs,
+bootloader, and required paths exist:
+
+```toml
+[boot]
+kernel = "/boot/vmlinuz"
+initramfs = ["/boot/initramfs.img"]
+bootloader = "/boot/efi"
+required_paths = ["/etc/fstab"]
+
+[[hook]]
+stage = "finalize"
+script = """
+grub-install --target=x86_64-efi --efi-directory=/boot/efi --boot-directory=/boot --removable
+dracut --force
+grub-mkconfig -o /boot/grub/grub.cfg
+"""
 ```
+
+Then verify from the host:
+
+```bash
+wright doctor --root /mnt/new
+```
+
+`doctor` reports a boot-contract failure as an issue and audits `/boot` for
+targets that declared one.
 
 **Container (chroot):**
 

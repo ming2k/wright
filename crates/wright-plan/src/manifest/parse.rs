@@ -1057,4 +1057,42 @@ post_install = "ldconfig"
         let scripts = manifest.deploy_scripts.as_ref().unwrap();
         assert_eq!(scripts.pre_install.as_deref(), Some("echo preparing"));
     }
+
+    mod properties {
+        use super::*;
+        use proptest::prelude::*;
+
+        proptest! {
+            #[test]
+            fn parse_never_panics(content in "\\PC{0,512}") {
+                let _ = PlanManifest::parse(&content);
+            }
+
+            #[test]
+            fn minimal_plan_round_trips(
+                name in "[a-z][a-z0-9-]{0,15}",
+                version in "[0-9]{1,3}\\.[0-9]{1,3}\\.[0-9]{1,3}",
+            ) {
+                let content = format!(r#"
+name = "{name}"
+version = "{version}"
+release = 1
+arch = "x86_64"
+description = "generated"
+license = "MIT"
+
+[pipeline.staging]
+executor = "shell"
+isolation = "none"
+script = "true"
+"#);
+                let manifest = PlanManifest::parse(&content).unwrap();
+                prop_assert_eq!(manifest.metadata.name, name);
+                prop_assert_eq!(
+                    manifest.metadata.version.as_deref(),
+                    Some(version.as_str())
+                );
+            }
+        }
+    }
 }

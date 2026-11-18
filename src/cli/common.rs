@@ -60,6 +60,8 @@ pub(crate) fn map_match_policy(policy: MatchPolicyArg) -> crate::resolve::MatchP
 // this file but does NOT see the `with_handlers` cfg (only the main crate
 // compile does, via build.rs emitting `cargo::rustc-cfg=with_handlers`).
 #[cfg(with_handlers)]
+use std::borrow::Cow;
+#[cfg(with_handlers)]
 use std::path::{Path, PathBuf};
 
 #[cfg(with_handlers)]
@@ -76,7 +78,7 @@ use crate::util::lock::ProcessLock;
 /// Runtime context built once per invocation and passed to every command handler.
 #[cfg(with_handlers)]
 pub struct Context<'a> {
-    pub config: &'a GlobalConfig,
+    pub(crate) config: Cow<'a, GlobalConfig>,
     pub db_path: PathBuf,
     pub root_dir: PathBuf,
     pub verbose: u8,
@@ -85,6 +87,48 @@ pub struct Context<'a> {
 
 #[cfg(with_handlers)]
 impl<'a> Context<'a> {
+    /// Construct a context that borrows the host configuration.
+    pub fn new_borrowed(
+        config: &'a GlobalConfig,
+        db_path: PathBuf,
+        root_dir: PathBuf,
+        verbose: u8,
+        quiet: bool,
+    ) -> Self {
+        Self {
+            config: Cow::Borrowed(config),
+            db_path,
+            root_dir,
+            verbose,
+            quiet,
+        }
+    }
+
+    /// Construct a context from a rooted, owned configuration.
+    pub fn new_owned(
+        config: GlobalConfig,
+        db_path: PathBuf,
+        root_dir: PathBuf,
+        verbose: u8,
+        quiet: bool,
+    ) -> Self {
+        Self {
+            config: Cow::Owned(config),
+            db_path,
+            root_dir,
+            verbose,
+            quiet,
+        }
+    }
+
+    /// The effective configuration for this invocation.
+    ///
+    /// For a command that targets `--root`, this is the rooted configuration
+    /// derived from that root; for the live system it is the host configuration.
+    pub fn config(&self) -> &GlobalConfig {
+        self.config.as_ref()
+    }
+
     /// Open the installed-state database for mutation.
     ///
     /// Only System- and Local-class commands may call this: it acquires an
@@ -92,7 +136,7 @@ impl<'a> Context<'a> {
     pub async fn open_db(&self) -> Result<InstalledDb> {
         InstalledDb::open(
             &self.db_path,
-            Some(&crate::ledger::dir(self.config, Some(&self.db_path))),
+            Some(&crate::ledger::dir(self.config(), Some(&self.db_path))),
         )
         .await
         .map_err(|e| WrightError::context("failed to open database", e))
@@ -110,14 +154,23 @@ impl<'a> Context<'a> {
             .map_err(|e| WrightError::context("failed to open database", e))
     }
 
-    pub fn ensure_lock_and_part_store(&self) -> Result<(LocalPartStore, ProcessLock)> {
-        let lock = crate::util::lock::acquire_lock(
+    pub fn part_store(&self) -> Result<LocalPartStore> {
+        Ok(crate::resolve::setup_part_store(self.config())?)
+    }
+
+    /// Take the command-level exclusive lock. Dry runs must not call this.
+    pub fn exclusive_command_lock(&self) -> Result<ProcessLock> {
+        crate::util::lock::acquire_lock(
             &crate::util::lock::lock_dir_from_db(&self.db_path),
             crate::util::lock::LockIdentity::Command("wright"),
             crate::util::lock::LockMode::Exclusive,
         )
-        .map_err(|e| WrightError::context("failed to start wright operation", e))?;
-        let part_store = crate::resolve::setup_part_store(self.config)?;
+        .map_err(|e| WrightError::context("failed to start wright operation", e))
+    }
+
+    pub fn ensure_lock_and_part_store(&self) -> Result<(LocalPartStore, ProcessLock)> {
+        let part_store = self.part_store()?;
+        let lock = self.exclusive_command_lock()?;
         Ok((part_store, lock))
     }
 }

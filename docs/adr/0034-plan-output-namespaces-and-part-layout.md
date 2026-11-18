@@ -9,7 +9,8 @@ date: 2026-08-12
 
 ## Status
 
-Accepted
+Accepted. The bare-name containment rule in decision item 2 is refined by
+[ADR-0063](0063-bare-name-containment-resolution.md).
 
 ## Context
 

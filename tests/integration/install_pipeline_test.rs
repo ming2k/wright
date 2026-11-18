@@ -1,6 +1,6 @@
 use std::fs;
 use std::process::Command;
-use wright::cli::common::{Context, DomainArg, MatchPolicyArg};
+use wright::cli::common::{Context, DomainArg};
 use wright::cli::install::{self, InstallArgs};
 use wright::config::GlobalConfig;
 
@@ -71,26 +71,16 @@ runtime_deps = ["wayland"]
     let cmd = InstallArgs {
         targets: vec!["wayland-utils".to_string()],
         deps: Some(DomainArg::All),
-        rdeps: None,
-        match_policies: vec![MatchPolicyArg::Missing],
         deps_depth: Some(0),
-        rdeps_depth: None,
         force: false,
         fresh: false,
         no_cache: false,
         dry_run: true,
         yes: true,
         root: None,
-        no_inhibit_rebuild: false,
     };
 
-    let ctx = Context {
-        config: &config,
-        db_path: db_path.clone(),
-        root_dir: root.clone(),
-        verbose: 2,
-        quiet: false,
-    };
+    let ctx = Context::new_borrowed(&config, db_path.clone(), root.clone(), 2, false);
     let result = install::run(cmd, &ctx).await;
 
     assert!(result.is_ok(), "Install failed: {:?}", result.err());
@@ -320,11 +310,15 @@ runtime_deps = ["wayland"]
         ..Default::default()
     };
 
-    let build_set =
-        wright::resolve::resolve_build_set(&config, vec!["wayland-utils".to_string()], opts)
-            .await
-            .unwrap()
-            .names;
+    let build_set = wright::resolve::resolve_build_set(
+        &config,
+        &config.general.db_path,
+        vec!["wayland-utils".to_string()],
+        opts,
+    )
+    .await
+    .unwrap()
+    .names;
 
     println!("Build set: {:?}", build_set);
     assert!(

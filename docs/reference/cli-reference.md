@@ -5,7 +5,7 @@ through subcommands, organized into four groups that match the reader's intent:
 
 - **System Management** — mutate live system state
 - **Query & Inspection** — read-only introspection
-- **Build & Packaging** — forge, lint, and bootstrap workflows
+- **Build & Packaging** — forge, lint, bootstrap, and image packaging workflows
 - **Cache & Maintenance** — housekeeping and cleanup
 
 ## Command Privilege Classes
@@ -16,7 +16,7 @@ may touch and what privilege it needs:
 | Class | Guarantee | Commands |
 |-------|-----------|----------|
 | **Read** | Never writes. Opens the database read-only, creates no files, takes no process lock, runs no migrations or crash recovery. Safe for unprivileged users and concurrent with builds. | `list`, `files`, `owner`, `check`, `doctor`, `history`, `plan`, `graph`, `storage`, `lint` |
-| **Local** | Writes only the forge workspace, part store, source cache, and logs. Runs no crash recovery. | `resolve`, `build`, `package`, `clean` |
+| **Local** | Writes only the forge workspace, part store, source cache, logs, and an explicit image output. Runs no crash recovery. | `resolve`, `build`, `package`, `image`, `clean` |
 | **System** | Mutates the live target root and/or the installed-state database; runs crash recovery and migrations. Requires privilege. | `install`, `upgrade`, `remove`, `merge`, `provide`, `launch` |
 
 A Read command against a database that does not exist fails with a clear error
@@ -37,6 +37,12 @@ naming the command that migrates it.
 All global options may appear before or after the subcommand. `-v` and
 `--quiet` conflict. Commands that operate on a target filesystem expose their
 own `--root <PATH>` option.
+
+`--root` semantics are explicit: `launch` populates a target from host plan
+sources, while query, audit, and doctor commands read that target's own plans,
+parts, and registry. `install`, `upgrade`, `remove`, `merge`, and `provide` root
+their deployment and registry while using the host plan source/part inventory
+unless a target config is supplied explicitly with `--config`.
 
 Short flags are allocated globally, so the same letter means the same thing on
 every command: `-f` = `--force`, `-n` = `--dry-run`, `-c` = `--fresh`,
@@ -79,11 +85,12 @@ archive paths instead.
 
 ### `wright install <TARGET...>`
 
-Install plans to the local system with the full lifecycle
+Install uninstalled plans to the local system with the full lifecycle
 (`resolve → build → package → merge`; `seal` is an alias of `package`).
 Targets may be plan names, plan directories, or folio names prefixed with `@`.
-Automatically pulls in missing or outdated dependencies under the selected
-match policy.
+Automatically pulls in missing forward dependencies. Already-installed
+up-to-date plans are skipped (or rebuilt with `--force`); already-installed
+outdated plans are rejected with a prompt to run `wright upgrade`.
 
 ```bash
 wright install zlib
@@ -91,30 +98,27 @@ wright install zlib openssl
 wright install zlib --fresh
 wright install zlib --no-cache
 wright install @core
-wright install gcc --match=all
+wright install zlib --force
 ```
 
 | Flag | Description |
 |------|-------------|
 | `-d`, `--deps [link\|runtime\|build\|all]` | Forward dependency domain to expand; a bare `--deps` means `all`, and omitting the flag follows all domains |
-| `-r`, `--rdeps [link\|runtime\|build\|all]` | Additionally rebuild deployed reverse dependents; a bare `--rdeps` means `link`, and omitting the flag skips reverse expansion |
-| `--match <missing\|outdated\|installed\|all>` | Which dependency state triggers inclusion; requires a value, may be repeated, and defaults to `outdated` |
 | `--deps-depth [N]` | Maximum depth for forward dependency expansion (`0` means unlimited, upgrading entire bottom-up chain; bare `--deps-depth` or `--deep` defaults to `0`) |
-| `--rdeps-depth [N]` | Maximum depth for reverse dependency expansion (`0` means unlimited; bare `--rdeps-depth` or `--impact` defaults to `1` for 1-hop direct consumers) |
-| `-c`, `--fresh` | Wipe the forge workspace before building plans that need an update, so they forge from scratch; does not redeploy up-to-date plans |
+| `-c`, `--fresh` | Wipe the forge workspace before building plans that need an install, so they forge from scratch; does not redeploy up-to-date plans |
 | `--no-cache` | Cold install: transactionally purge `source_dir` and the CAS `store_dir` (a verified pinned `http` input is kept), then rebuild the selected plans from freshly fetched sources, bypassing the charge marker, forge checkpoints, staging cache, layers, CAS lookup, and deploy hash-skip. Stronger than `--fresh`; never deletes `parts_dir` archives. Preview with `-n` |
 | `-f`, `--force` | Cleanly reforge and redeploy, including up-to-date plans |
 | `-n`, `--dry-run` | Fully resolve the transaction and print the `Resolving dependencies` report without forging or deploying |
 | `-y`, `--yes` | Skip the interactive transaction confirmation; non-TTY stdin skips it automatically |
-| `--no-inhibit-rebuild` | Do not inhibit reverse-dependency rebuilds even if the physical ABI probe proves backward compatibility |
 | `--root <PATH>` | Operate on this target root instead of `/` |
 
 ### `wright upgrade <TARGET...>`
 
-Upgrade plans to the latest version. When given plan names, checks if the plan
-has a newer version than what is deployed, then resolves, forges, seals, and deploys it
-along with reverse link dependencies (for ABI consistency). Use `all` to check
-every installed plan.
+Upgrade installed plans to the latest version. When given plan names, checks if
+the plan has a newer version than what is deployed, then resolves, forges,
+seals, and deploys it along with reverse link dependencies (for ABI
+consistency, unless `--no-rdeps` is passed). Use `all` to check every installed
+plan.
 
 A plan counts as needing an upgrade when its version triple differs, when
 `plan.toml` changed, **or** when a file the plan bundles has changed — the
@@ -124,6 +128,7 @@ file is enough; `--force` is not required.
 
 ```bash
 wright upgrade zlib
+wright upgrade zlib --no-rdeps
 wright upgrade all
 wright upgrade zlib --force
 wright upgrade all --no-cache
@@ -141,6 +146,8 @@ which is not a staleness judgement.
 | `-n`, `--dry-run` | Resolve the upgrade set (including reverse-dependency expansion) and print the `Resolving dependencies` report, plus the cold-build purge set when `--no-cache` is given, without building anything |
 | `-y`, `--yes` | Skip the interactive transaction confirmation; non-TTY stdin skips it automatically |
 | `--deps-depth [N]` | Maximum depth for forward dependency expansion (`0` means unlimited, upgrading entire bottom-up chain; bare `--deps-depth` or `--deep` defaults to `0`) |
+| `-r`, `--rdeps [link\|runtime\|build\|all]` | Reverse dependency domain to expand for ABI-safe rebuilds (defaults to `link`; bare `--rdeps` means `link`) |
+| `--no-rdeps` | Do not expand or rebuild reverse-dependency consumers; upgrade only the requested targets (and required forward dependencies) |
 | `--rdeps-depth [N]` | Maximum depth for reverse dependency expansion (`0` means unlimited; bare `--rdeps-depth` or `--impact` defaults to `1` for 1-hop direct consumers) |
 | `--no-inhibit-rebuild` | Do not inhibit reverse-dependency rebuilds even if the physical ABI probe proves backward compatibility |
 | `--root <PATH>` | Operate on this target root instead of `/` |
@@ -157,19 +164,28 @@ identifier scheme:
 | `output` | The single deployed output |
 | `plan:output` | The named output of the plan (absolute form) |
 
-A bare name that matches both a plan with deployed outputs and an output is
-ambiguous and rejected; the error names the absolute forms to use. A
-single-output plan whose output carries the plan name resolves without
-ambiguity. `plan:output` membership is validated: naming the wrong plan is
-an error.
+A bare name that matches a plan and an output of that same plan resolves to
+the whole plan, matching `wright install <plan>`; use `plan:output` to remove
+exactly one output. A bare name that matches a plan and an output of a
+different plan is ambiguous and rejected; the error names the absolute forms
+to use. `plan:output` membership is validated: naming the wrong plan is an
+error (see [ADR-0063](../adr/0063-bare-name-containment-resolution.md)).
 
 Removal is blocked when another deployed part depends on the target unless
-`--recursive` or `--force` is used.
+`--recursive` or `--force` is used. `--dry-run` prints the expanded target
+set before anything is removed.
+
+When a target expands to more than one part, an interactive terminal prints
+the exact part set and asks `Remove N parts? [y/N]`; Enter cancels. `--yes`
+skips the prompt, and non-interactive stdin proceeds without one so scripts
+keep working.
 
 ```bash
 wright remove zlib
-wright remove llvm:clang
+wright remove networkmanager        # every output of the plan
+wright remove networkmanager:libnm  # one output
 wright remove llvm:*
+wright remove llvm --yes            # skip the confirmation
 wright remove zlib --recursive
 wright remove zlib --cascade
 ```
@@ -177,9 +193,10 @@ wright remove zlib --cascade
 | Flag | Description |
 |------|-------------|
 | `-f`, `--force` | Force removal even if other parts depend on this one |
-| `-n`, `--dry-run` | Print the ordered removal plan (recursive dependents first, cascade orphans included) without starting any transaction |
 | `--recursive` | Recursively remove all parts that depend on the target |
 | `--cascade` | Also remove orphan dependencies (auto-deployed deps) |
+| `-n`, `--dry-run` | Print the ordered removal plan (recursive dependents first, cascade orphans included) without starting any transaction |
+| `-y`, `--yes` | Skip the multi-part removal confirmation |
 | `--root <PATH>` | Operate on this target root instead of `/` |
 
 ### `wright provide [PART] [VERSION]`
@@ -200,12 +217,14 @@ echo "glibc 2.40" | wright provide
 
 ## Query & Inspection
 
-### `wright list`
+### `wright list [TARGET]`
 
-List deployed targets, plans, and parts. By default parts are listed as canonical target identifiers (`plan:output`, e.g. `optics:flux`). Use `--plan-only` or `--part-only` to project output to a single namespace. Use `-f`/`--filter` to apply resource access graph (RAG) query filters (e.g. `leaf`, `orphan`, `provided`).
+List deployed targets, plans, and parts. By default parts are listed as canonical target identifiers (`plan:output`, e.g. `optics:flux`). An optional target follows the universal plan/output identifier and narrows the rows before projection: `plan` or `plan:*` selects every deployed output of the plan, `output` or `plan:output` selects one output. Use `--plan-only` or `--part-only` to project output to a single namespace. Use `-f`/`--filter` to apply resource access graph (RAG) query filters (e.g. `leaf`, `orphan`, `provided`); a target and a filter intersect.
 
 ```bash
 wright list
+wright list networkmanager
+wright list networkmanager:libnm
 wright list -l
 wright list --plan-only
 wright list --part-only
@@ -217,6 +236,7 @@ wright list --json
 
 | Flag | Description |
 |------|-------------|
+| `TARGET` | Narrow to `plan`, `plan:*`, `output`, or `plan:output` |
 | `-l`, `--long` | Show origin, version, release, and architecture |
 | `--plan-only` | Output only plan names (one per line) |
 | `--part-only` | Output only bare part names (one per line) |
@@ -266,7 +286,8 @@ Perform system health checks covering database integrity, file conflicts,
 shadowed files, and runtime dependency resolution. The target follows the
 universal plan/output identifier: `plan` or `plan:*` checks every deployed
 output of the plan, `output` or `plan:output` checks a single output, and
-no target checks the whole registry.
+no target checks the whole registry. A bare name that is also one of its
+plan's outputs selects the plan.
 
 With `--deep`, walk each deployed part's ELF binaries and verify their
 `DT_NEEDED` entries.
@@ -288,7 +309,8 @@ files deleted by external tools or partially-uninstalled parts.
 Show part transaction history (deploy, upgrade, remove). The target follows
 the universal plan/output identifier: `plan` or `plan:*` shows the merged
 history of every deployed output of the plan, `output` or `plan:output`
-shows a single output, and no target shows everything.
+shows a single output, and no target shows everything. A bare name that is
+also one of its plan's outputs selects the plan.
 
 | Flag | Description |
 |------|-------------|
@@ -331,6 +353,11 @@ wright doctor --snapshot /backup/w.bak
 | `--snapshot [PATH]` | Write a consistent standalone snapshot of the registry (default: `<db>.backup`) |
 | `--json` | Emit machine-readable JSON report (with `--drift`, `--repair`, or `--snapshot`) |
 | `--root <PATH>` | Diagnose this target root instead of `/` |
+
+When the target has a `[boot]` contract (from `wright launch`), `doctor`
+verifies the declared kernel, initramfs, bootloader, and required paths.
+`--drift` audits `/boot` for targets that declared a contract; otherwise
+`/boot` remains host-owned.
 
 ### `wright plan <TARGET>`
 
@@ -504,14 +531,54 @@ wright launch --root /mnt/new --plans ./plans --no-cache glibc
 
 | Flag | Description |
 |------|-------------|
-| `--root <DIR>` | Required. The target root to fill. |
+| `--root <DIR>` | Required. The target root to fill. Must be a mount point unless `--allow-directory` is given. |
 | `--folio <FILE>` | Path to a single folio manifest naming the plans to forge and deploy. Mutually exclusive with positional targets. |
 | `--plans <DIR>` | Source path: take plans from this directory. Positional arguments are plan names or `@folio` references. |
 | `--folios <DIR>` | Source path: resolve `@folio` references from this directory. |
-| `-n`, `--dry-run` | Print deploy order and config actions without writing anything. |
-| `-f`, `--force` | Reforge and redeploy parts that are already present in the target. |
+| `-n`, `--dry-run` | Print deploy order, hooks, and boot contract without creating the target root or any database. |
+| `-f`, `--force` | Reforge and redeploy parts that are already present in the target, and replay completed hooks. |
 | `-c`, `--fresh` | Wipe forge workspaces before building plans that need forging; does not redeploy parts already present. |
 | `--no-cache` | Cold launch: transactionally purge the **target root's** source cache and CAS store (verified pinned `http` inputs are kept), then rebuild from freshly fetched sources. Host caches are untouched. Preview with `-n`. |
+| `--allow-directory` | Permit a plain directory that is not a mount point (image staging and tests). |
+| `--allow-nonempty` | Permit a non-empty directory that is not already a Wright target. |
+| `--min-free-mib <MIB>` | Required free space before launch; defaults to 64, `0` disables. |
+| `--exact` | Fail if the target contains deployed plans outside the folio dependency closure. |
+| `--prune` | Remove deployed plans outside the folio dependency closure through the transactional removal path. |
+
+`launch` writes `var/lib/wright/system.toml` after a successful run. It records
+the resolved plan set with registry provenance, provided externals, the boot
+contract, architecture, wright version, and build timestamp. Leave the global
+`--db` unset for a self-contained target; an external database path is written
+into the target config but makes the target non-self-contained.
+
+### `wright image`
+
+Package a launched root into a system image. Image packaging is separate from
+provisioning: the root can be inspected, repaired, or re-imaged without being
+rebuilt.
+
+```bash
+wright image --root /mnt/staging --format squashfs --output rescue.squashfs
+wright image --root /mnt/staging --format iso --output rescue.iso
+```
+
+| Flag | Description |
+|------|-------------|
+| `--root <DIR>` | Required. A root that contains `var/lib/wright/system.toml`. |
+| `--output <FILE>` | Required. Output image path, outside the source root. |
+| `--format squashfs\|iso` | Output format. `iso` requires a complete `[boot]` contract. |
+| `--label <LABEL>` | ISO volume label and default live-boot label; defaults to `WRIGHT_LIVE`. |
+| `--keep-build-state` | Keep parts/store/source/ledger/hook markers/workshop/logs in the image. |
+| `--manifest <FILE>` | Manifest path; defaults to `<output>.wright-image.toml`. |
+| `-n`, `--dry-run` | Print the `mksquashfs` and `grub-mkrescue` invocations without building. |
+| `-f`, `--force` | Replace an existing output file. |
+
+ISO assembly requires `mksquashfs` and `grub-mkrescue` on the host. Image
+packaging does not synthesize a live initramfs: the `[boot]` contract must
+point at a kernel and an initramfs that can mount the squashfs, and `cmdline`
+must describe how (the default is `root=live:CDLABEL=<label>`). The image
+manifest records the system manifest, output size, and SHA-256. Images are
+local recovery artifacts, not a distribution channel (ADR-0023).
 
 ## Cache & Maintenance
 

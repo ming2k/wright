@@ -16,7 +16,7 @@ Examples:
 
 #[derive(Args)]
 #[command(
-    long_about = "Show part transaction history.\n\nPass a target to limit the history, or omit it to show all recorded transactions. Targets follow the universal plan/output identifier: `plan` or `plan:*` shows the merged history of every deployed output of a plan, `output` or `plan:output` shows a single output. A bare name matching both a plan and an output is rejected as ambiguous; use an absolute form instead.",
+    long_about = "Show part transaction history.\n\nPass a target to limit the history, or omit it to show all recorded transactions. Targets follow the universal plan/output identifier: `plan` or `plan:*` shows the merged history of every deployed output of a plan, `output` or `plan:output` shows a single output. A bare name that is also one of the plan's own outputs selects the plan; a bare name shared with a different plan's output is rejected as ambiguous.",
     after_help = WRIGHT_HISTORY_AFTER_HELP
 )]
 pub struct HistoryArgs {

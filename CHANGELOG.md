@@ -1,6 +1,50 @@
 # Changelog
 
-## [Unreleased]
+## [5.8.8] - 2026-11-18
+
+### Added
+- **`wright upgrade --no-rdeps`, and `-r/--rdeps [DOMAIN]` for explicit reverse expansion (ADR-0065).** `upgrade` keeps rebuilding `link_deps` consumers by default; `--no-rdeps` upgrades only the requested targets and their forward dependencies, for operators who accept that downstream consumers stay stale until the next run. `--no-rdeps` conflicts with `--rdeps`, `--rdeps-depth`, and `--no-inhibit-rebuild`.
+- **System closure and image output (ADR-0064).** `launch` now roots the
+  registry, resolution, and hook state correctly; folios may declare a
+  `[boot]` contract; hooks gain a target-context `finalize` stage with
+  timeouts and completion markers; `--exact`/`--prune` make a folio a
+  closed-world definition; launch writes `var/lib/wright/system.toml`; and
+  `wright image` packages a launched root as squashfs or a hybrid BIOS/UEFI
+  ISO with a SHA-256 image manifest. Images are local recovery artifacts, not
+  a distribution channel.
+- **Install-route column in `Resolving dependencies` (ADR-0062).** Each row now reports `cached` or `source` before the confirmation prompt, so a warm transaction is distinguishable from a cold one without starting execution. `cached` means every output part for the plan's closure fingerprint already resolves in the CAS (`restore -> deploy`); `source` means the plan will be fetched, built, and sealed (`fetch -> build -> seal -> deploy`), including volatile sources and `--force` / `--no-cache`. Closure fingerprints are resolved before the table renders and reused by the execution phase.
+- **`wright list [TARGET]` accepts the universal plan/output identifier (ADR-0063).** `wright list networkmanager` lists every deployed output of the plan and `wright list networkmanager:libnm` lists one output, narrowing the rows before `--plan-only`/`--part-only`/`--json` projection. A target and `-f/--filter` intersect.
+- **Multi-part removal is previewed and confirmed.** `wright remove` prints the exact part set when a target expands, and an interactive terminal asks `Remove N parts? [y/N]` (default no). `-y/--yes` skips the prompt; non-interactive stdin proceeds without one.
+
+### Changed
+- **`install` and `upgrade` no longer cross into each other's domain (ADR-0065).** `wright install` deploys missing plans and rejects a target that is already installed and outdated, pointing at `wright upgrade <targets>` instead of silently upgrading without its reverse dependencies. `wright install` no longer accepts `--rdeps`, `--rdeps-depth`, `--no-inhibit-rebuild`, or `--match`; those reverse-dependency and match-policy workflows now live on `wright upgrade` and `wright resolve`. Scripts that relied on `wright install <pkg> --rdeps` must move to `wright upgrade <pkg> --rdeps`, and `wright install <outdated-pkg>` must become `wright upgrade <outdated-pkg>`.
+- **`launch` validates its target and reports bootability honestly.** `--root`
+  must be a mount point by default (`--allow-directory` for staging), a
+  non-empty non-Wright directory needs `--allow-nonempty`, and declared boot
+  artifacts must exist. `provide` remains a dependency assertion and never
+  claims to provision files.
+- **Hooks are convergent by default.** A successful hook is keyed by its
+  script and system identity and skipped on a converged rerun; `--force`
+  replays it and `once = false` opts out.
+- **A bare name that is also one of its plan's outputs resolves to the plan when the plan deploys multiple outputs (ADR-0063).** `wright remove networkmanager` now removes every output of plan `networkmanager`, matching `wright install networkmanager`; `networkmanager:libnm` still selects one output. Single-output plans keep their existing output-level resolution and JSON shape. A bare name shared with a *different* plan's output remains ambiguous.
+
+### Fixed
+- **`launch` no longer reads the host registry when populating a target.**
+  Resolution takes an explicit database path, opens it read-only, and uses an
+  empty in-memory registry when the target has no database. A host `provide`
+  or installed plan can no longer make launch skip a target plan and report
+  success.
+- **`--dry-run` no longer creates a target or host database.** Mutating system
+  commands run crash recovery only when they are not dry runs, and resolution
+  never creates or migrates state.
+- **`doctor --root` now uses the target's plans and parts**, not the host's.
+- **Target-context hooks have a bounded runtime and a clean mount namespace.**
+  A hung bootloader or initramfs hook no longer hangs launch forever.
+- **Diagnostic key columns no longer collapse under colour.** Labels pad to 10 columns before ANSI styling, so `--color=always` and interactive terminals render `help      …` instead of `helpsee …`.
+- **Actionable diagnostic rows are never truncated.** `location`, `expected`, `actual`, `log`, and `help` rows survive terminal-width truncation, and over-long values wrap with a hanging indent under the value column. Ambiguity errors use a short headline with the competing names in a note and the exact absolute forms in `help`.
+- **`ResolvedBuildSet` member order is deterministic.** The member list is sorted after set expansion, so resolution order no longer varies between runs.
+- **Dependency blockers and unsupported upgrade targets point at the next action.** `remove` puts the blocker list in a note and `--recursive`/`--force` in `help`; `upgrade` puts `wright install <plan>` in `help`.
+- **`wright list <unknown>` suggests `wright list`.** The not-found error now carries a discovery hint.
 
 ## [5.8.7] - 2026-11-15
 

@@ -23,7 +23,7 @@ a higher layer may depend on lower layers, never the reverse.
 ├──────────────────────────────────────────────────────────────────────┤
 │ Layer 3: Planning and scheduling                                     │
 │   `wright-resolve`    target resolution, Package DAG, build waves    │
-│   `wright-scheduler`  Action DAG, planner, concurrent executor       │
+│   `wright-scheduler`  Action DAG and planner                         │
 │   (within this layer `wright-resolve` depends on `wright-scheduler`) │
 ├──────────────────────────────────────────────────────────────────────┤
 │ Layer 2: Infrastructure and storage                                  │
@@ -48,7 +48,7 @@ The actual internal edges are:
 | `wright` (root) | every workspace crate except `wright-model` |
 | `wright-actions` | `wright-{cache,config,ledger,lock,model,part,plan,registry,resolve,sandbox,scheduler}` |
 | `wright-resolve` | `wright-{config,ledger,model,part,plan,registry,scheduler}` |
-| `wright-scheduler` | `wright-{cache,ledger,model,part,plan,registry,sandbox}` |
+| `wright-scheduler` | nothing internal |
 | `wright-registry` | `wright-{ledger,lock}` |
 | `wright-part`, `wright-plan`, `wright-config`, `wright-sandbox` | `wright-model` |
 | `wright-cache`, `wright-ledger`, `wright-lock`, `wright-model` | nothing internal |
@@ -110,6 +110,16 @@ their layer: `wright-resolve` depends on `wright-scheduler`, and `wright-registr
   the marker, build key, and checkpoint chain, and the provenance lines written to
   `.PARTINFO`. See [`[INV-SRC-01]`](invariants.md) and
   [ADR-0055](../../adr/0055-plan-drift-covers-bundled-sources.md).
+
+### 2.7 Target-Rooted State Is Explicit
+
+- **Rule**: a command that operates on a target root must derive its registry
+  and artifact paths from that root. It must never read the host registry for
+  target decisions, and a dry run must never create target state.
+- **Mechanism**: `GlobalConfig::rooted_for_target` and `rooted_for_launch` are
+  the only path derivations; `resolve_build_set` takes an explicit database
+  path and opens it read-only (or uses an empty in-memory registry when it is
+  absent). See [ADR-0064](../../adr/0064-system-closure-boot-contract-and-image-output.md).
 
 ---
 

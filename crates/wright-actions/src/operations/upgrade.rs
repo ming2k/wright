@@ -2,7 +2,7 @@ use std::collections::HashSet;
 use std::path::Path;
 
 use crate::config::GlobalConfig;
-use crate::error::{Result, WrightError};
+use crate::error::{Diagnostic, Result, WrightError};
 use crate::operations::install::{InstallRequest, execute_install, manifest_part_names};
 use crate::resolve::{
     DepDomain, MatchPolicy, RebuildReason, ResolveOptions, plan_search_dirs, resolve_build_set,
@@ -10,7 +10,7 @@ use crate::resolve::{
 use wright_part::store::LocalPartStore;
 use wright_plan::discovery::PlanIndex;
 use wright_plan::manifest::PlanManifest;
-use wright_registry::database::{InstalledDb, PlanRecord};
+use wright_registry::database::{InstalledDb, PlanRecord, ReadOnlyDb};
 
 use super::cache_purge;
 
@@ -22,6 +22,7 @@ pub async fn execute_upgrade(
     no_cache: bool,
     dry_run: bool,
     assume_yes: bool,
+    rdeps: DepDomain,
     deps_depth: Option<usize>,
     rdeps_depth: Option<usize>,
     no_inhibit_rebuild: bool,
@@ -92,7 +93,7 @@ pub async fn execute_upgrade(
 
     let resolve_opts = ResolveOptions {
         deps: DepDomain::ALL,
-        rdeps: DepDomain::LINK,
+        rdeps,
         match_policies: vec![MatchPolicy::Outdated],
         dep_match_policies: Some(dep_match_policies),
         deps_depth,
@@ -101,7 +102,7 @@ pub async fn execute_upgrade(
         preserve_targets: true,
     };
 
-    let build_set = resolve_build_set(config, targets.clone(), resolve_opts)
+    let build_set = resolve_build_set(config, db_path, targets.clone(), resolve_opts)
         .await
         .map_err(|e| WrightError::context("resolve upgrade set", e))?;
 
@@ -166,6 +167,7 @@ pub async fn execute_upgrade(
         assume_yes,
         resolved_build_set: Some(build_set),
         inhibit_rebuild: !no_inhibit_rebuild && config.build.inhibit_abi_rebuild && !no_cache,
+        reject_outdated_targets: false,
     })
     .await
 }
@@ -191,8 +193,8 @@ fn describe_rdep(name: &str, reason: Option<&RebuildReason>, trigger: Option<&St
 /// outputs, include-pattern edits, dependency changes, etc.), or — for plans
 /// deployed before provenance was recorded, which have no checksum — when
 /// the declared outputs no longer match the parts registered for the plan.
-async fn plan_is_outdated(
-    db: &InstalledDb,
+pub(crate) async fn plan_is_outdated(
+    db: &ReadOnlyDb,
     manifest: &PlanManifest,
     plan: &PlanRecord,
 ) -> Result<bool> {
@@ -268,9 +270,10 @@ async fn validate_upgrade_targets(
         };
 
         if db.get_plan(&manifest.metadata.name).await?.is_none() {
-            return Err(WrightError::ValidationError(format!(
-                "plan '{target}' is not installed (use 'wright install {target}' to deploy it)"
-            )));
+            return Err(WrightError::diagnostic(
+                Diagnostic::new(format!("plan '{target}' is not installed"))
+                    .help(format!("run `wright install {target}` to deploy it")),
+            ));
         }
     }
 
@@ -317,9 +320,10 @@ async fn filter_outdated_targets(
         let plan = match db.get_plan(&manifest.metadata.name).await? {
             Some(p) => p,
             None => {
-                return Err(WrightError::ValidationError(format!(
-                    "plan '{target}' is not installed (use 'wright install {target}' to deploy it)"
-                )));
+                return Err(WrightError::diagnostic(
+                    Diagnostic::new(format!("plan '{target}' is not installed"))
+                        .help(format!("run `wright install {target}` to deploy it")),
+                ));
             }
         };
 
@@ -794,5 +798,181 @@ arch = "x86_64"
             .await
             .unwrap();
         assert!(outdated.is_empty());
+    }
+
+    #[tokio::test]
+    async fn install_rejects_outdated_installed_target_and_points_to_upgrade() {
+        let temp = tempfile::tempdir().unwrap();
+        let plans_dir = temp.path().join("plans");
+        let plan_dir = plans_dir.join("optics");
+        std::fs::create_dir_all(&plan_dir).unwrap();
+        std::fs::write(
+            plan_dir.join("plan.toml"),
+            r#"
+name = "optics"
+version = "0.0.81"
+release = 1
+description = "optics plan"
+license = "MIT"
+arch = "x86_64"
+"#,
+        )
+        .unwrap();
+
+        let db_path = temp.path().join("wright.db");
+        let db = InstalledDb::open(&db_path, None).await.unwrap();
+        let plan_id = db
+            .insert_plan(NewPlan {
+                name: "optics",
+                version: "0.0.80",
+                release: 1,
+                epoch: 0,
+                arch: "x86_64",
+            })
+            .await
+            .unwrap();
+        db.insert_part(NewPart {
+            name: "optics",
+            plan_id,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        drop(db);
+
+        let mut config = GlobalConfig::default();
+        config.general.plans_dir = plans_dir;
+        config.general.parts_dir = temp.path().join("parts");
+        let part_store = wright_part::store::LocalPartStore::new();
+
+        let err = super::execute_install(super::InstallRequest {
+            targets: vec!["optics".to_string()],
+            deps: crate::resolve::DepDomain::ALL,
+            rdeps: crate::resolve::DepDomain::empty(),
+            match_policies: vec![crate::resolve::MatchPolicy::Missing],
+            dep_match_policies: None,
+            deps_depth: None,
+            rdeps_depth: None,
+            force: true,
+            clean: true,
+            no_cache: false,
+            config: &config,
+            db_path: &db_path,
+            root_dir: temp.path(),
+            verbose: 0,
+            quiet: true,
+            part_store: &part_store,
+            build_opts: None,
+            run_hooks: false,
+            dry_run: true,
+            assume_yes: true,
+            resolved_build_set: None,
+            inhibit_rebuild: false,
+            reject_outdated_targets: true,
+        })
+        .await
+        .unwrap_err();
+
+        let msg = err.to_string();
+        assert!(msg.contains("optics"), "unexpected error: {msg}");
+        assert!(
+            msg.contains("wright upgrade optics"),
+            "unexpected error: {msg}"
+        );
+    }
+
+    #[tokio::test]
+    async fn upgrade_with_empty_rdeps_skips_link_dependents() {
+        let temp = tempfile::tempdir().unwrap();
+        let plans_dir = temp.path().join("plans");
+        for (name, version, link_dep) in [
+            ("optics", "0.0.81", None),
+            ("sigil", "1.4.0", Some("optics")),
+        ] {
+            let dir = plans_dir.join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            let link_line = match link_dep {
+                Some(dep) => format!("link_deps = [\"{dep}\"]\n"),
+                None => String::new(),
+            };
+            std::fs::write(
+                dir.join("plan.toml"),
+                format!(
+                    r#"
+name = "{name}"
+version = "{version}"
+release = 1
+description = "{name} plan"
+license = "MIT"
+arch = "x86_64"
+{link_line}"#
+                ),
+            )
+            .unwrap();
+        }
+
+        let db_path = temp.path().join("wright.db");
+        let db = InstalledDb::open(&db_path, None).await.unwrap();
+        for (name, version) in [("optics", "0.0.80"), ("sigil", "1.4.0")] {
+            let plan_id = db
+                .insert_plan(NewPlan {
+                    name,
+                    version,
+                    release: 1,
+                    epoch: 0,
+                    arch: "x86_64",
+                })
+                .await
+                .unwrap();
+            db.insert_part(NewPart {
+                name,
+                plan_id,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        }
+        drop(db);
+
+        let mut config = GlobalConfig::default();
+        config.general.plans_dir = plans_dir;
+
+        let with_rdeps = crate::resolve::resolve_build_set(
+            &config,
+            &db_path,
+            vec!["optics".to_string()],
+            crate::resolve::ResolveOptions {
+                deps: crate::resolve::DepDomain::ALL,
+                rdeps: crate::resolve::DepDomain::LINK,
+                match_policies: vec![crate::resolve::MatchPolicy::Outdated],
+                dep_match_policies: Some(vec![crate::resolve::MatchPolicy::Missing]),
+                deps_depth: None,
+                rdeps_depth: None,
+                include_targets: true,
+                preserve_targets: true,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(with_rdeps.names, vec!["optics", "sigil"]);
+
+        let without_rdeps = crate::resolve::resolve_build_set(
+            &config,
+            &db_path,
+            vec!["optics".to_string()],
+            crate::resolve::ResolveOptions {
+                deps: crate::resolve::DepDomain::ALL,
+                rdeps: crate::resolve::DepDomain::empty(),
+                match_policies: vec![crate::resolve::MatchPolicy::Outdated],
+                dep_match_policies: Some(vec![crate::resolve::MatchPolicy::Missing]),
+                deps_depth: None,
+                rdeps_depth: None,
+                include_targets: true,
+                preserve_targets: true,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(without_rdeps.names, vec!["optics"]);
     }
 }

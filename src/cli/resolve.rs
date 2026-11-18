@@ -111,6 +111,7 @@ pub async fn run(args: ResolveArgs, ctx: &Context<'_>) -> Result<()> {
 
     crate::operations::resolve::execute_resolve(
         ResolveRequest {
+            db_path: ctx.db_path.clone(),
             targets: args.targets,
             deps,
             rdeps,
@@ -120,7 +121,7 @@ pub async fn run(args: ResolveArgs, ctx: &Context<'_>) -> Result<()> {
             rdeps_depth: args.rdeps_depth,
             tree: args.tree,
         },
-        ctx.config,
+        ctx.config(),
     )
     .await
 }

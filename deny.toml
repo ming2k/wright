@@ -7,6 +7,12 @@
 [advisories]
 version = 2
 yanked = "deny"
+ignore = [
+    # RUSTSEC-2026-0543 marks chrono as unmaintained. It is still used for
+    # local-date log names and timestamp formatting; a migration to jiff/time
+    # is a separate change. Re-evaluate on every advisory refresh.
+    { id = "RUSTSEC-2026-0543", reason = "chrono migration to jiff/time is tracked separately" },
+]
 
 [licenses]
 version = 2

@@ -10,11 +10,16 @@
 //!   actually belong to the named plan.
 //!
 //! A bare name is resolved against both the plan registry and the deployed
-//! outputs. When both match and they do not coincide (a single-output plan
-//! whose output carries the plan name), the identifier is ambiguous and
-//! resolution fails, naming the absolute forms the user can write instead.
+//! outputs. When both match and the output is one of several outputs of that
+//! same plan, the plan wins: the bare name addresses every deployed output,
+//! matching `install <plan>`, while `plan:output` selects the single output.
+//! A single-output plan whose output carries the plan name is set-identical
+//! either way and keeps output-level resolution. Only a bare name that
+//! matches a plan and an output of a *different* plan is genuinely ambiguous;
+//! resolution then fails and names the absolute forms the user can write
+//! instead.
 
-use crate::error::{Result, WrightError};
+use crate::error::{Diagnostic, Result, WrightError};
 use wright_registry::database::{PartWithPlan, PlanRecord, ReadOnlyDb};
 
 /// A parsed target identifier — pure syntax, no database access.
@@ -119,23 +124,22 @@ async fn resolve_bare(db: &ReadOnlyDb, name: &str) -> Result<ResolvedTarget> {
         (Some(plan), Some(part)) => {
             let plan_parts = plan_parts(db, &plan).await?;
             if plan_parts.is_empty() || (part.plan_id == plan.id && plan_parts.len() == 1) {
-                // The plan shell has no deployed outputs, or plan and output
-                // coincide (single-output plan whose output carries the plan
-                // name): one concrete target, no ambiguity.
+                // A plan shell without deployed outputs cannot be a
+                // plan-level target. A single-output plan whose output
+                // carries the plan name is set-identical either way, so keep
+                // output-level resolution — this preserves the text and JSON
+                // shape (`part`/`files`) that callers already consume.
                 Ok(ResolvedTarget::Output { part })
+            } else if part.plan_id == plan.id {
+                // The output is one of several outputs of the named plan, so
+                // the bare name means the plan — the same interpretation
+                // `install <plan>` uses. `plan:output` selects one output.
+                Ok(ResolvedTarget::Plan {
+                    plan,
+                    parts: plan_parts,
+                })
             } else {
-                Err(WrightError::AmbiguousTarget(format!(
-                    "'{}' matches both plan '{}' ({} deployed outputs) and output '{}' of plan '{}'; \
-                     use '{}:*' for the whole plan or '{}:{}' for just the output",
-                    name,
-                    plan.name,
-                    plan_parts.len(),
-                    part.name,
-                    part.plan_name,
-                    name,
-                    part.plan_name,
-                    part.name,
-                )))
+                Err(ambiguous_target(name, &plan, plan_parts.len(), &part))
             }
         }
         (Some(plan), None) => resolve_plan_parts(db, plan).await,
@@ -145,6 +149,32 @@ async fn resolve_bare(db: &ReadOnlyDb, name: &str) -> Result<ResolvedTarget> {
             name
         ))),
     }
+}
+
+/// Build the structured diagnostic for a bare name that addresses a plan and
+/// an unrelated plan's output.
+///
+/// The headline stays short so terminal truncation can never hide the action:
+/// the candidate set goes in a note and the two absolute forms in `help`,
+/// which the renderer exempts from width truncation.
+fn ambiguous_target(
+    name: &str,
+    plan: &PlanRecord,
+    plan_outputs: usize,
+    part: &PartWithPlan,
+) -> WrightError {
+    let plural = if plan_outputs == 1 { "" } else { "s" };
+    WrightError::diagnostic(
+        Diagnostic::new(format!("ambiguous target '{name}'"))
+            .note(format!(
+                "matches plan '{}' ({} deployed output{}) and output '{}' of plan '{}'",
+                plan.name, plan_outputs, plural, part.name, part.plan_name
+            ))
+            .help(format!(
+                "use '{}:*' for the whole plan or '{}:{}' for just the output",
+                plan.name, part.plan_name, part.name
+            )),
+    )
 }
 
 /// Resolve an absolute plan-level reference (`plan:*`).
@@ -172,10 +202,13 @@ async fn resolve_output(db: &ReadOnlyDb, plan: &str, output: &str) -> Result<Res
         .ok_or_else(|| WrightError::PartNotFound(format!("output '{}' is not deployed", output)))?;
 
     if part.plan_id != plan_record.id {
-        return Err(WrightError::ValidationError(format!(
-            "output '{}' is not an output of plan '{}' (it belongs to plan '{}'); use '{}:{}'",
-            output, plan, part.plan_name, part.plan_name, output
-        )));
+        return Err(WrightError::diagnostic(
+            Diagnostic::new(format!(
+                "output '{output}' does not belong to plan '{plan}'"
+            ))
+            .note(format!("it belongs to plan '{}'", part.plan_name))
+            .help(format!("use '{}:{}'", part.plan_name, output)),
+        ));
     }
     Ok(ResolvedTarget::Output { part })
 }
@@ -297,46 +330,105 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn bare_single_output_plan_coincides_without_ambiguity() {
+    async fn bare_single_output_plan_keeps_output_resolution() {
         let db = test_db().await;
         add_plan(&db, "zlib", &["zlib"]).await;
 
+        // Both projections address the same part, so the historical
+        // output-level resolution (and its `part`/`files` JSON shape) stays.
         let resolved = resolve_str(&db, "zlib").await.unwrap();
-        assert_eq!(resolved.parts().len(), 1);
-        assert_eq!(resolved.parts()[0].name, "zlib");
+        let ResolvedTarget::Output { part } = resolved else {
+            panic!("expected output-level resolution");
+        };
+        assert_eq!(part.name, "zlib");
+        assert_eq!(part.plan_name, "zlib");
     }
 
     #[tokio::test]
-    async fn bare_name_shared_with_multi_output_plan_is_ambiguous() {
+    async fn bare_name_shared_with_its_own_plan_resolves_to_the_plan() {
         let db = test_db().await;
         add_plan(&db, "gcc", &["gcc", "libstdc++"]).await;
 
-        let err = resolve_str(&db, "gcc").await.unwrap_err();
-        let WrightError::AmbiguousTarget(msg) = err else {
-            panic!("expected ambiguous target, got: {}", err);
+        let resolved = resolve_str(&db, "gcc").await.unwrap();
+        let ResolvedTarget::Plan { plan, parts } = resolved else {
+            panic!("expected plan-level resolution");
         };
-        assert!(msg.contains("gcc:*"), "message names plan form: {}", msg);
-        assert!(
-            msg.contains("gcc:gcc"),
-            "message names output form: {}",
-            msg
-        );
+        assert_eq!(plan.name, "gcc");
+        let names: Vec<&str> = parts.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["gcc", "libstdc++"]);
+    }
+
+    #[tokio::test]
+    async fn qualified_forms_select_one_output_or_the_whole_plan() {
+        let db = test_db().await;
+        // The reported case: plan `networkmanager` deploys an output that
+        // carries the plan's own name alongside another output.
+        add_plan(&db, "networkmanager", &["libnm", "networkmanager"]).await;
+
+        let resolved = resolve_str(&db, "networkmanager:networkmanager")
+            .await
+            .unwrap();
+        let ResolvedTarget::Output { part } = resolved else {
+            panic!("expected output-level resolution");
+        };
+        assert_eq!(part.name, "networkmanager");
+
+        let resolved = resolve_str(&db, "networkmanager:*").await.unwrap();
+        assert_eq!(resolved.parts().len(), 2);
     }
 
     #[tokio::test]
     async fn bare_name_shared_with_other_plans_output_is_ambiguous() {
         let db = test_db().await;
         // Plan `a` deploys an output named `x`; an unrelated plan `x` also
-        // exists with its own output.
+        // exists with its own output. The bare name cannot pick a plan.
         add_plan(&db, "a", &["x"]).await;
         add_plan(&db, "x", &["y"]).await;
 
         let err = resolve_str(&db, "x").await.unwrap_err();
-        let WrightError::AmbiguousTarget(msg) = err else {
-            panic!("expected ambiguous target, got: {}", err);
+        let WrightError::Diagnostic(diagnostic) = err else {
+            panic!("expected a structured diagnostic, got: {}", err);
         };
-        assert!(msg.contains("x:*"), "message names plan form: {}", msg);
-        assert!(msg.contains("a:x"), "message names output form: {}", msg);
+        let diagnostic = &diagnostic.diagnostic;
+        assert_eq!(diagnostic.headline, "ambiguous target 'x'");
+        let note = diagnostic.notes.join("\n");
+        assert!(note.contains("plan 'x'"), "note names the plan: {note}");
+        assert!(
+            note.contains("output 'x' of plan 'a'"),
+            "note names the output and its plan: {note}"
+        );
+        let help = diagnostic.help.as_deref().unwrap_or_default();
+        assert!(help.contains("x:*"), "help names plan form: {help}");
+        assert!(help.contains("a:x"), "help names output form: {help}");
+    }
+
+    #[tokio::test]
+    async fn ambiguity_report_keeps_the_next_action_on_a_help_row() {
+        let db = test_db().await;
+        add_plan(&db, "a", &["x"]).await;
+        add_plan(&db, "x", &["y"]).await;
+
+        let err = resolve_str(&db, "x").await.unwrap_err();
+        let lines =
+            crate::util::diagnostic::format_failure_report(&err, std::path::Path::new("/log"));
+        let plain: Vec<String> = lines
+            .iter()
+            .map(|line| crate::util::term::strip_ansi(line))
+            .collect();
+
+        assert_eq!(plain[0], "error: ambiguous target 'x'");
+        assert!(
+            plain
+                .iter()
+                .any(|line| line.trim_start().starts_with("matches plan 'x'")),
+            "candidate note missing: {plain:?}"
+        );
+        assert!(
+            plain
+                .iter()
+                .any(|line| line.starts_with("  help      use 'x:*'")),
+            "actionable help row missing or misaligned: {plain:?}"
+        );
     }
 
     #[tokio::test]
@@ -371,10 +463,14 @@ mod tests {
         assert_eq!(part.name, "clang");
 
         let err = resolve_str(&db, "gcc:clang").await.unwrap_err();
-        let WrightError::ValidationError(msg) = err else {
-            panic!("expected validation error, got: {}", err);
+        let WrightError::Diagnostic(diagnostic) = err else {
+            panic!("expected a structured diagnostic, got: {}", err);
         };
-        assert!(msg.contains("llvm:clang"), "message hints truth: {}", msg);
+        let help = diagnostic.diagnostic.help.as_deref().unwrap_or_default();
+        assert!(
+            help.contains("llvm:clang"),
+            "help hints the owning plan: {help}"
+        );
 
         let err = resolve_str(&db, "llvm:nope").await.unwrap_err();
         assert!(matches!(err, WrightError::PartNotFound(_)));
@@ -391,5 +487,29 @@ mod tests {
             panic!("expected part not found, got: {}", err);
         };
         assert!(msg.contains("nope"));
+    }
+
+    mod properties {
+        use super::*;
+        use proptest::prelude::*;
+
+        proptest! {
+            #[test]
+            fn parse_never_panics(input in "\\PC{0,64}") {
+                let _ = Identifier::parse(&input);
+            }
+
+            #[test]
+            fn qualified_outputs_round_trip(
+                plan in "[a-z][a-z0-9-]{0,15}",
+                output in "[a-z][a-z0-9-]{0,15}",
+            ) {
+                let input = format!("{plan}:{output}");
+                prop_assert_eq!(
+                    Identifier::parse(&input).unwrap(),
+                    Identifier::Output { plan, output }
+                );
+            }
+        }
     }
 }

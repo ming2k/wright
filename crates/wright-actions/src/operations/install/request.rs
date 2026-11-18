@@ -46,4 +46,7 @@ pub struct InstallRequest<'a> {
     /// Inhibit reverse-dependency rebuilds when the updated package's physical
     /// ABI probe proves backward compatibility.
     pub inhibit_rebuild: bool,
+    /// Reject targets that are already installed and outdated (enforcing the
+    /// `wright install` vs `wright upgrade` boundary, ADR-0065).
+    pub reject_outdated_targets: bool,
 }

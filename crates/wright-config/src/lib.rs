@@ -427,6 +427,58 @@ impl GlobalConfig {
     }
 }
 
+impl GlobalConfig {
+    /// Copy this configuration with an explicit database path.
+    pub fn with_db_path(&self, db_path: &Path) -> Self {
+        let mut out = self.clone();
+        out.general.db_path = db_path.to_path_buf();
+        out
+    }
+
+    /// Rebase every path that belongs to a target system under `root`.
+    ///
+    /// This is the configuration a command must use when it operates on a
+    /// mounted target root: plans, folios, executors, caches, logs, the forge
+    /// workspace, and the registry all come from the target itself. A launched
+    /// system is self-contained, so reading host paths here would mix two
+    /// systems.
+    pub fn rooted_for_target(&self, root: &Path) -> Self {
+        let mut out = self.clone();
+        out.general.plans_dir = root.join("var/lib/wright/plans");
+        out.general.folios_dir = root.join("var/lib/wright/folios");
+        out.general.parts_dir = root.join("var/lib/wright/parts");
+        out.general.store_dir = root.join("var/lib/wright/store");
+        out.general.source_dir = root.join("var/lib/wright/sources");
+        out.general.db_path = root.join("var/lib/wright/wright.db");
+        out.general.logs_dir = root.join("var/log/wright");
+        out.general.ledger_dir = root.join("var/lib/wright/ledger");
+        out.general.executors_dir = root.join("etc/wright/executors");
+        out.general.extra_plans_dirs.clear();
+        out.build.forge_dir = root.join("var/tmp/wright/workshop");
+        out
+    }
+
+    /// Rebase build artifacts and the registry under `root`, while keeping
+    /// plan, folio, and executor sources on the host.
+    ///
+    /// `wright launch` consumes host plan sources and mirrors them into the
+    /// target. Its build must therefore read plans from the host but write every
+    /// artifact, the forge workspace, logs, the ledger, and the database into
+    /// the target. Using [`Self::rooted_for_target`] here would make launch read
+    /// the target's empty plan tree instead of the source of truth.
+    pub fn rooted_for_launch(&self, root: &Path) -> Self {
+        let mut out = self.clone();
+        out.general.parts_dir = root.join("var/lib/wright/parts");
+        out.general.store_dir = root.join("var/lib/wright/store");
+        out.general.source_dir = root.join("var/lib/wright/sources");
+        out.general.db_path = root.join("var/lib/wright/wright.db");
+        out.general.logs_dir = root.join("var/log/wright");
+        out.general.ledger_dir = root.join("var/lib/wright/ledger");
+        out.build.forge_dir = root.join("var/tmp/wright/workshop");
+        out
+    }
+}
+
 fn storage_conflict(cache_key: &str, other_key: &str, a: &Path, b: &Path) -> ConfigError {
     ConfigError::Message(format!(
         "storage layout conflict: `{cache_key}` ({}) and `{other_key}` ({}) overlap; \
@@ -664,5 +716,51 @@ mod tests {
 
         let error = GlobalConfig::load(Some(&path)).unwrap_err().to_string();
         assert!(error.contains("storage layout conflict"));
+    }
+    #[test]
+    fn rooted_target_rebases_every_system_path() {
+        let root = std::path::Path::new("/mnt/target");
+        let config = GlobalConfig::default().rooted_for_target(root);
+        assert_eq!(config.general.plans_dir, root.join("var/lib/wright/plans"));
+        assert_eq!(
+            config.general.folios_dir,
+            root.join("var/lib/wright/folios")
+        );
+        assert_eq!(config.general.parts_dir, root.join("var/lib/wright/parts"));
+        assert_eq!(config.general.store_dir, root.join("var/lib/wright/store"));
+        assert_eq!(
+            config.general.source_dir,
+            root.join("var/lib/wright/sources")
+        );
+        assert_eq!(
+            config.general.db_path,
+            root.join("var/lib/wright/wright.db")
+        );
+        assert_eq!(config.general.logs_dir, root.join("var/log/wright"));
+        assert_eq!(
+            config.general.ledger_dir,
+            root.join("var/lib/wright/ledger")
+        );
+        assert_eq!(
+            config.general.executors_dir,
+            root.join("etc/wright/executors")
+        );
+        assert_eq!(config.build.forge_dir, root.join("var/tmp/wright/workshop"));
+        assert!(config.general.extra_plans_dirs.is_empty());
+    }
+
+    #[test]
+    fn rooted_launch_keeps_plan_sources_on_the_host() {
+        let root = std::path::Path::new("/mnt/target");
+        let host = GlobalConfig::default();
+        let config = host.rooted_for_launch(root);
+        assert_eq!(config.general.plans_dir, host.general.plans_dir);
+        assert_eq!(config.general.folios_dir, host.general.folios_dir);
+        assert_eq!(config.general.executors_dir, host.general.executors_dir);
+        assert_eq!(config.general.parts_dir, root.join("var/lib/wright/parts"));
+        assert_eq!(
+            config.general.db_path,
+            root.join("var/lib/wright/wright.db")
+        );
     }
 }

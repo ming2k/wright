@@ -1,0 +1,16 @@
+# Nightly mutation testing scope.
+#
+# Start with the pure-logic crates whose unit suites are fast and
+# deterministic; widen the globs as slower suites become viable under a
+# mutation budget.
+examine_globs = [
+    "crates/wright-model/src/**/*.rs",
+    "crates/wright-plan/src/**/*.rs",
+]
+# `wright-resolve` is covered from the root integration suite. Mutating it
+# with only package-local unit tests produces mostly false misses, so it joins
+# this scope once those tests can run per mutant within the nightly budget.
+# Formatting-only implementations produce mutants that are rarely actionable.
+exclude_re = ["impl .*(Debug|Display)"]
+timeout_multiplier = 3.0
+additional_cargo_test_args = ["--lib"]

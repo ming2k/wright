@@ -52,12 +52,12 @@ pub async fn run(args: GraphArgs, ctx: &Context<'_>) -> Result<()> {
                 .arg(format!("http://{}/", addr))
                 .spawn();
         }
-        return crate::graph::server::serve(listener, ctx.config.clone(), ctx.db_path.clone())
+        return crate::graph::server::serve(listener, ctx.config().clone(), ctx.db_path.clone())
             .await;
     }
 
     let db = ctx.open_read_only().await?;
-    let doc = crate::graph::build_graph(ctx.config, &db).await?;
+    let doc = crate::graph::build_graph(ctx.config(), &db).await?;
     crate::graph::render_terminal(&doc);
     Ok(())
 }

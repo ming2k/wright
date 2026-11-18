@@ -43,7 +43,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: clippy
-      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo clippy --workspace --all-targets -- -D warnings
 
   deny:
     name: supply chain
@@ -69,7 +69,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: test
-      - run: cargo build --all-targets --verbose
+      - run: cargo build --workspace --all-targets --verbose
       - name: Documentation governance
         run: cargo test --test doc_governance
-      - run: cargo test --verbose
+      - run: cargo test --workspace --verbose

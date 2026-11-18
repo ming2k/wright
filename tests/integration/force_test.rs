@@ -62,10 +62,15 @@ arch = "x86_64"
         preserve_targets: false,
         ..Default::default()
     };
-    let build_set_1 = resolve_build_set(&config, vec!["a".to_string()], opts_no_force)
-        .await
-        .unwrap()
-        .names;
+    let build_set_1 = resolve_build_set(
+        &config,
+        &config.general.db_path,
+        vec!["a".to_string()],
+        opts_no_force,
+    )
+    .await
+    .unwrap()
+    .names;
     assert!(
         build_set_1.is_empty(),
         "Without force, converged target should be skipped"
@@ -79,10 +84,15 @@ arch = "x86_64"
         preserve_targets: true,
         ..Default::default()
     };
-    let build_set_2 = resolve_build_set(&config, vec!["a".to_string()], opts_force)
-        .await
-        .unwrap()
-        .names;
+    let build_set_2 = resolve_build_set(
+        &config,
+        &config.general.db_path,
+        vec!["a".to_string()],
+        opts_force,
+    )
+    .await
+    .unwrap()
+    .names;
     assert_eq!(
         build_set_2.len(),
         1,

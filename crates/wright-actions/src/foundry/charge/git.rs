@@ -1305,13 +1305,11 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
 
         std::thread::spawn(move || {
-            for stream in listener.incoming() {
-                if let Ok(mut stream) = stream {
-                    let mut buf = [0u8; 1024];
-                    let _ = stream.read(&mut buf);
-                    let resp = "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"Git\"\r\nContent-Length: 0\r\n\r\n";
-                    let _ = stream.write_all(resp.as_bytes());
-                }
+            for mut stream in listener.incoming().flatten() {
+                let mut buf = [0u8; 1024];
+                let _ = stream.read(&mut buf);
+                let resp = "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"Git\"\r\nContent-Length: 0\r\n\r\n";
+                let _ = stream.write_all(resp.as_bytes());
             }
         });
 
@@ -1352,13 +1350,11 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
 
         std::thread::spawn(move || {
-            for stream in listener.incoming() {
-                if let Ok(mut stream) = stream {
-                    let mut buf = [0u8; 1024];
-                    let _ = stream.read(&mut buf);
-                    let resp = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n";
-                    let _ = stream.write_all(resp.as_bytes());
-                }
+            for mut stream in listener.incoming().flatten() {
+                let mut buf = [0u8; 1024];
+                let _ = stream.read(&mut buf);
+                let resp = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n";
+                let _ = stream.write_all(resp.as_bytes());
             }
         });
 
@@ -1391,11 +1387,9 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
 
         std::thread::spawn(move || {
-            for stream in listener.incoming() {
-                if let Ok(_stream) = stream {
-                    // Hold the connection open without sending any data
-                    std::thread::sleep(std::time::Duration::from_secs(2));
-                }
+            for _stream in listener.incoming().flatten() {
+                // Hold the connection open without sending any data
+                std::thread::sleep(std::time::Duration::from_secs(2));
             }
         });
 

@@ -1,40 +1,23 @@
-use crate::error::Result;
+use crate::error::{Diagnostic, Result, WrightError};
+use crate::identify::{Identifier, resolve};
 use wright_registry::database::{Origin, PartWithPlan, ReadOnlyDb};
 
-pub async fn execute_list(
-    db: &ReadOnlyDb,
-    long: bool,
-    filter: Option<&str>,
-    json: bool,
-    plan_only: bool,
-    part_only: bool,
-) -> Result<()> {
-    let filter_str = filter.unwrap_or("").trim().to_lowercase();
-    let parts = if filter_str == "provided" {
-        db.get_provided_parts().await?
-    } else if filter_str == "orphan" || filter_str == "orphans" {
-        db.get_orphan_parts().await?
-    } else if filter_str == "leaf" || filter_str == "roots" || filter_str == "root" {
-        db.get_root_parts().await?
-    } else {
-        let all = db.list_parts().await?;
-        if filter_str.is_empty() {
-            all
-        } else {
-            all.into_iter()
-                .filter(|p| {
-                    p.name.to_lowercase().contains(&filter_str)
-                        || p.plan_name.to_lowercase().contains(&filter_str)
-                        || format!("{}:{}", p.plan_name, p.name)
-                            .to_lowercase()
-                            .contains(&filter_str)
-                })
-                .collect()
-        }
-    };
+/// One `wright list` invocation.
+pub struct ListRequest<'a> {
+    /// Optional deployed target that narrows the row set before projection.
+    pub target: Option<&'a str>,
+    pub long: bool,
+    pub filter: Option<&'a str>,
+    pub json: bool,
+    pub plan_only: bool,
+    pub part_only: bool,
+}
 
-    if json {
-        if plan_only {
+pub async fn execute_list(db: &ReadOnlyDb, request: ListRequest<'_>) -> Result<()> {
+    let parts = select_parts(db, &request).await?;
+
+    if request.json {
+        if request.plan_only {
             let out: Vec<serde_json::Value> = unique_plans(&parts)
                 .iter()
                 .map(|plan| {
@@ -68,8 +51,10 @@ pub async fn execute_list(
     }
 
     if parts.is_empty() {
-        if filter.is_none() {
-            if plan_only {
+        // A resolved target or a graph filter selected no rows; stay quiet
+        // instead of claiming the registry is empty.
+        if request.filter.is_none() && request.target.is_none() {
+            if request.plan_only {
                 crate::cli_output!("no plans deployed");
             } else {
                 crate::cli_output!("no parts deployed");
@@ -78,17 +63,69 @@ pub async fn execute_list(
         return Ok(());
     }
 
-    let lines = if plan_only {
-        format_plans(&unique_plans(&parts), long)
-    } else if part_only {
-        format_parts(&parts, long)
+    let lines = if request.plan_only {
+        format_plans(&unique_plans(&parts), request.long)
+    } else if request.part_only {
+        format_parts(&parts, request.long)
     } else {
-        format_targets(&parts, long)
+        format_targets(&parts, request.long)
     };
     for line in lines {
         crate::outln!("{}", line);
     }
     Ok(())
+}
+
+/// Resolve the optional target, apply the graph filter, and return the rows
+/// the projection renders.
+async fn select_parts(db: &ReadOnlyDb, request: &ListRequest<'_>) -> Result<Vec<PartWithPlan>> {
+    let scoped_parts = match request.target {
+        Some(target) => {
+            let ident = Identifier::parse(target)?;
+            let resolved = resolve(db, &ident).await.map_err(|error| match error {
+                WrightError::PartNotFound(message) => WrightError::diagnostic(
+                    Diagnostic::new(message).help("run `wright list` to see deployed targets"),
+                ),
+                other => other,
+            })?;
+            Some(
+                resolved
+                    .parts()
+                    .iter()
+                    .map(|part| part.name.clone())
+                    .collect::<Vec<_>>(),
+            )
+        }
+        None => None,
+    };
+
+    let filter_str = request.filter.unwrap_or("").trim().to_lowercase();
+    let mut parts = if filter_str == "provided" {
+        db.get_provided_parts().await?
+    } else if filter_str == "orphan" || filter_str == "orphans" {
+        db.get_orphan_parts().await?
+    } else if filter_str == "leaf" || filter_str == "roots" || filter_str == "root" {
+        db.get_root_parts().await?
+    } else {
+        let all = db.list_parts().await?;
+        if filter_str.is_empty() {
+            all
+        } else {
+            all.into_iter()
+                .filter(|p| {
+                    p.name.to_lowercase().contains(&filter_str)
+                        || p.plan_name.to_lowercase().contains(&filter_str)
+                        || format!("{}:{}", p.plan_name, p.name)
+                            .to_lowercase()
+                            .contains(&filter_str)
+                })
+                .collect()
+        }
+    };
+    if let Some(scoped_parts) = &scoped_parts {
+        parts.retain(|part| scoped_parts.contains(&part.name));
+    }
+    Ok(parts)
 }
 
 /// Plan identity plus its version tuple, read off a part row (the version
@@ -290,6 +327,17 @@ mod tests {
         assert!(long_lines[0].contains("llvm 20.1.0"));
     }
 
+    fn request<'a>(target: Option<&'a str>, filter: Option<&'a str>) -> ListRequest<'a> {
+        ListRequest {
+            target,
+            long: false,
+            filter,
+            json: false,
+            plan_only: false,
+            part_only: false,
+        }
+    }
+
     #[tokio::test]
     async fn execute_list_accepts_all_views_filters_and_json() {
         let db = test_db().await;
@@ -297,28 +345,104 @@ mod tests {
 
         for json in [false, true] {
             for (plan_only, part_only) in [(false, false), (true, false), (false, true)] {
-                execute_list(&db, false, None, json, plan_only, part_only)
+                for long in [false, true] {
+                    execute_list(
+                        &db,
+                        ListRequest {
+                            target: None,
+                            long,
+                            filter: None,
+                            json,
+                            plan_only,
+                            part_only,
+                        },
+                    )
                     .await
                     .unwrap();
-                execute_list(&db, true, None, json, plan_only, part_only)
-                    .await
-                    .unwrap();
+                }
             }
         }
         for filter in ["leaf", "provided", "orphan", "llvm"] {
-            execute_list(&db, true, Some(filter), false, false, false)
+            execute_list(&db, request(None, Some(filter)))
                 .await
                 .unwrap();
         }
     }
 
     #[tokio::test]
+    async fn target_narrows_rows_through_the_universal_identifier() {
+        let db = test_db().await;
+        add_plan(
+            &db,
+            "networkmanager",
+            "1.44.0",
+            &["libnm", "networkmanager"],
+        )
+        .await;
+        add_plan(&db, "zlib", "1.3.1", &["zlib"]).await;
+
+        let all = select_parts(&db, &request(None, None)).await.unwrap();
+        assert_eq!(all.len(), 3);
+
+        let plan = select_parts(&db, &request(Some("networkmanager"), None))
+            .await
+            .unwrap();
+        let names: Vec<&str> = plan.iter().map(|part| part.name.as_str()).collect();
+        assert_eq!(names, ["libnm", "networkmanager"]);
+
+        let output = select_parts(&db, &request(Some("networkmanager:libnm"), None))
+            .await
+            .unwrap();
+        assert_eq!(output.len(), 1);
+        assert_eq!(output[0].name, "libnm");
+
+        let intersected = select_parts(&db, &request(Some("networkmanager"), Some("libnm")))
+            .await
+            .unwrap();
+        assert_eq!(intersected.len(), 1);
+        assert_eq!(intersected[0].name, "libnm");
+    }
+
+    #[tokio::test]
+    async fn unknown_target_is_reported_as_not_found() {
+        let db = test_db().await;
+        add_plan(&db, "zlib", "1.3.1", &["zlib"]).await;
+
+        let err = select_parts(&db, &request(Some("nope"), None))
+            .await
+            .unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("no deployed plan or output named 'nope'"),
+            "unexpected error: {err}"
+        );
+        let WrightError::Diagnostic(diagnostic) = &err else {
+            panic!("expected a structured diagnostic, got: {err}");
+        };
+        let help = diagnostic.diagnostic.help.as_deref().unwrap_or_default();
+        assert!(
+            help.contains("wright list"),
+            "missing discovery hint: {help}"
+        );
+    }
+
+    #[tokio::test]
     async fn execute_list_on_empty_database_is_quiet() {
         let db = test_db().await;
         for (plan_only, part_only) in [(false, false), (true, false), (false, true)] {
-            execute_list(&db, false, None, false, plan_only, part_only)
-                .await
-                .unwrap();
+            execute_list(
+                &db,
+                ListRequest {
+                    target: None,
+                    long: false,
+                    filter: None,
+                    json: false,
+                    plan_only,
+                    part_only,
+                },
+            )
+            .await
+            .unwrap();
         }
     }
 }

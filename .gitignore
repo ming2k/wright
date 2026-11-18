@@ -15,6 +15,14 @@ wright.toml
 
 *.pyc
 
+# Test and analysis artifacts
+/mutants.out/
+/mutants.out.old/
+/lcov.info
+/fuzz/target/
+/fuzz/corpus/
+/fuzz/artifacts/
+
 # AI assistants
 /AGENTS.md
 /CLAUDE.md

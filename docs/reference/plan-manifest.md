@@ -213,7 +213,7 @@ Do not duplicate part metadata, sources, outputs, or hooks in `mvp.toml`.
 
 ## Hooks (`[[output]].hooks`)
 
-Transaction-time scripts that run on the live system. Note that these hooks **do not run** during `wright launch`.
+Transaction-time scripts that run on the live system. Note that these hooks **do not run** during `wright launch`; use a folio `post-launch` or `finalize` hook for bootstrap-time work.
 
 | Field | Type | Description |
 |-------|------|-------------|

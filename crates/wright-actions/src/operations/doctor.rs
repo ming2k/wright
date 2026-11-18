@@ -5,6 +5,7 @@ use crate::config::GlobalConfig;
 use crate::error::{Result, WrightError};
 use wright_model::version::{self, DepRef};
 use wright_part::archive::read_archive_meta;
+use wright_part::system::SystemManifest;
 use wright_registry::database::ReadOnlyDb;
 
 /// Run comprehensive system health checks.
@@ -26,6 +27,7 @@ pub async fn execute_doctor(db: &ReadOnlyDb, root_dir: &Path, config: &GlobalCon
 
     let closure_issues = check_parts_dir_closure(config).await?;
     total_issues += closure_issues;
+    total_issues += check_boot_contract(root_dir);
 
     // Advisory only (ADR-0023): drift means "rebuild to converge", not a
     // health failure, so it is reported without contributing to the issue
@@ -77,6 +79,32 @@ pub async fn execute_doctor_degraded(config: &GlobalConfig, reason: &str) -> Res
     Err(WrightError::DatabaseError(format!(
         "registry unreadable ({reason}); run `wright doctor --repair` or `wright doctor --restore <snapshot>`"
     )))
+}
+
+/// Verify the boot contract a launch persisted into the target. A target
+/// without a contract (a container, a VPS userspace) is not an error; a target
+/// that declared one and cannot satisfy it is.
+fn check_boot_contract(root_dir: &Path) -> usize {
+    match SystemManifest::boot_contract(root_dir) {
+        Ok(None) => 0,
+        Ok(Some(boot)) => {
+            let issues = boot.verify(root_dir);
+            if issues.is_empty() {
+                crate::cli_output!("boot contract: satisfied");
+                0
+            } else {
+                crate::cli_warn!("boot contract is not satisfied:");
+                for issue in &issues {
+                    crate::cli_warn!("  {issue}");
+                }
+                issues.len()
+            }
+        }
+        Err(error) => {
+            crate::cli_warn!("cannot read boot contract: {error}");
+            1
+        }
+    }
 }
 
 /// Scan parts_dir and verify that every archive's runtime_deps can be

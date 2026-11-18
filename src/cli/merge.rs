@@ -46,14 +46,19 @@ pub struct MergeArgs {
 
 #[cfg(with_handlers)]
 pub async fn run(args: MergeArgs, ctx: &Context<'_>) -> Result<()> {
-    let (part_store, _lock) = ctx.ensure_lock_and_part_store()?;
+    let part_store = ctx.part_store()?;
+    let _lock = if args.dry_run {
+        None
+    } else {
+        Some(ctx.exclusive_command_lock()?)
+    };
     crate::operations::merge::execute_merge(
         args.targets,
         args.force,
         args.nodeps,
         args.path,
         args.dry_run,
-        ctx.config,
+        ctx.config(),
         &ctx.db_path,
         &ctx.root_dir,
         &part_store,

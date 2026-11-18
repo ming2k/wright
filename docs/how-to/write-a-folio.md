@@ -2,7 +2,8 @@
 
 A **folio** is a declarative manifest naming the plans that form a
 coherent system.  `wright launch` reads a folio, resolves and builds every
-plan it names, and deploys the outputs into a target root.
+plan it names, deploys the outputs into a target root, and verifies an
+optional boot contract.
 
 For the full field list see [the reference](../reference/folio-manifest.md).
 
@@ -53,7 +54,9 @@ search dir.
 Use `[[provide]]` to mark parts the target system already provides.
 Wright records each entry in the target database before building any
 plans, so dependency checks succeed without Wright attempting to deploy
-those parts.
+those parts. `provide` is a dependency assertion, not a file-provisioning
+mechanism: it never copies a kernel, bootloader, or library into the target.
+For bootable systems, declare the real files in `[boot]`.
 
 ```toml
 [[provide]]
@@ -67,15 +70,30 @@ version = "1.36"
 
 Typical use cases:
 
-- The **kernel** on a VPS or bare-metal install.
+- The **kernel** on a VPS or container where it lives outside the target root.
 - A **host-provided toolchain** during LFS-style bootstrapping.
-- A **pre-installed bootloader** (`grub`, `systemd-boot`).
+- A **bootloader owned by the host** rather than the target.
+
+These are dependency assertions. A kernel or bootloader that must exist
+*inside* a bootable target belongs in `[boot]`, not `[[provide]]`.
 
 ## Hooks
 
 Use `[[hook]]` to run shell commands after every plan has been built and
-deployed.  Hooks run on the host with both `$WRIGHT_ROOT` and `$ROOT`
-set to the target root path.  They are **not** sandboxed.
+deployed. Two stages are supported:
+
+| Stage | Runs | Context |
+|-------|------|---------|
+| `post-launch` | On the host after deployment | `sh -c`; `$ROOT` and `$WRIGHT_ROOT` point at the target |
+| `finalize` | Inside the target after all plans | chroot with `/dev`, `/proc`, `/sys` bound; requires root |
+
+`finalize` is the supported stage for bootloader installation, initramfs
+generation, and `fstab` writing. Plan-level transaction hooks remain
+transaction-time hooks for a live system and do not run during launch.
+
+Hooks have a timeout (default 600 seconds) and run once per hook script plus
+system identity. A converged rerun skips a completed hook; `--force`
+replays it, and `once = false` opts out for hooks that must run every launch.
 
 ```toml
 [[hook]]
@@ -88,28 +106,56 @@ for svc in sshd ntpd; do
     ln -sf /etc/sv/$svc $ROOT/var/service/$svc
 done
 """
+
+[[hook]]
+stage   = "finalize"
+timeout = 900
+script  = """
+grub-install --target=x86_64-efi --efi-directory=/boot/efi --boot-directory=/boot --removable
+dracut --force
+grub-mkconfig -o /boot/grub/grub.cfg
+"""
 ```
 
-Only `stage = "post-launch"` is recognised; any other value is a parse
-error.  This keeps Wright init-system-agnostic — whether your target uses
-runit, systemd, or OpenRC, the folio author controls the post-launch
-behaviour.
+This keeps Wright init-system-agnostic — whether your target uses runit,
+systemd, or OpenRC, the folio author controls the finalization behaviour.
+
+## Boot Contract
+
+A bootable target should declare `[boot]`. Paths are absolute inside the
+target. Launch verifies them after hooks and writes
+`/etc/wright/boot.toml` for later `wright doctor` checks.
+
+```toml
+[boot]
+kernel = "/boot/vmlinuz"
+initramfs = ["/boot/initramfs.img"]
+bootloader = "/boot/efi"
+required_paths = ["/etc/fstab", "/boot/grub/grub.cfg"]
+cmdline = "quiet root=live:CDLABEL=WRIGHT_LIVE"
+```
+
+`kernel` and every `initramfs` entry must be non-empty regular files.
+`bootloader` and `required_paths` may be files or directories. A declared
+contract that is not satisfied fails launch; declaring no contract leaves the
+target as a userspace-only system.
 
 ## Testing a Folio
 
 Test against a disposable target root before applying to the live system:
 
 ```bash
-wright launch --root /mnt/test --folio ./folios/core.toml
-wright launch --root /mnt/test --plans ./plans --folios ./folios @core
-wright launch --root /mnt/test @core vim curl
+# A test directory is not a mount point; production targets should be mounted.
+wright launch --root /mnt/test --allow-directory --folio ./folios/core.toml
+wright launch --root /mnt/test --allow-directory --plans ./plans --folios ./folios @core
+wright launch --root /mnt/test --allow-directory @core vim curl
 ```
 
 `--dry-run` prints the deploy plan without touching the target root or
 the database:
 
 ```bash
-wright launch --root /mnt/test --plans ./plans @core --dry-run
+wright launch --root /mnt/test --allow-directory --plans ./plans @core --dry-run
 ```
 
 ## Composing Folios

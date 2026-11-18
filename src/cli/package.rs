@@ -37,7 +37,7 @@ pub async fn run(args: PackageArgs, ctx: &Context<'_>) -> Result<()> {
         &args.plans,
         args.print_parts,
         args.force,
-        ctx.config,
+        ctx.config(),
     )
     .await
 }

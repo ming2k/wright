@@ -22,8 +22,9 @@ Examples:
                   shadowed files, and runtime dependency resolution.\n\n\
                   Targets follow the universal plan/output identifier: `plan` or `plan:*` \
                   checks every deployed output of a plan, `output` or `plan:output` checks \
-                  a single output. A bare name matching both a plan and an output is \
-                  rejected as ambiguous; use an absolute form instead.\n\n\
+                  a single output. A bare name that is also one of the plan's own outputs \
+                  selects the plan; a bare name shared with a different plan's output is \
+                  rejected as ambiguous.\n\n\
                   With --deep, walk each deployed part's ELF binaries and \
                   verify their DT_NEEDED entries against the deployed \
                   file ownership table. This catches forgotten declarations \

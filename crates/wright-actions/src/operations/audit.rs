@@ -18,6 +18,7 @@ use serde::Serialize;
 
 use crate::error::Result;
 use wright_part::fhs;
+use wright_part::system::SystemManifest;
 use wright_registry::database::ReadOnlyDb;
 
 /// One unowned path.
@@ -55,6 +56,17 @@ pub async fn execute_audit(
     json: bool,
     include_dirs: bool,
 ) -> Result<()> {
+    let boot_paths: Vec<PathBuf> = SystemManifest::boot_contract(root_dir)
+        .ok()
+        .flatten()
+        .map(|boot| {
+            boot.required_entries()
+                .into_iter()
+                .map(|(path, _)| PathBuf::from(path))
+                .collect()
+        })
+        .unwrap_or_default();
+    let boot_managed = !boot_paths.is_empty();
     let owned = db.all_owned_paths().await?;
     let external = db.get_provided_parts().await?;
     let external_names: Vec<String> = external.into_iter().map(|part| part.name).collect();
@@ -72,7 +84,7 @@ pub async fn execute_audit(
     for entry in walkdir::WalkDir::new(root_dir)
         .follow_links(false)
         .into_iter()
-        .filter_entry(|entry| should_descend(entry.path(), root_dir))
+        .filter_entry(|entry| should_descend(entry.path(), root_dir, boot_managed))
         .flatten()
     {
         let path = entry.path();
@@ -86,7 +98,7 @@ pub async fn execute_audit(
         // `/usr/src` are hand-managed, `/var` and `/boot` are high-churn, so
         // audit makes no claim about them (ADR-0043).
         let recorded = root_relative(path, root_dir);
-        if !fhs::is_audited(&recorded) {
+        if !fhs::is_audited_with_boot(&recorded, boot_managed) {
             continue;
         }
         // Symlinks are audited as themselves; their targets are not followed.
@@ -101,6 +113,15 @@ pub async fn execute_audit(
         // When Wright updates a user-modified config file, it preserves the existing file
         // and writes `<name>.wnew` alongside. These are known managed artifacts rather than unowned drift.
         if is_tool_generated_config(path) {
+            continue;
+        }
+        // `/etc/wright` is the system's own configuration surface, and a boot
+        // contract deliberately names files that a finalize hook creates
+        // outside the part registry. Both are declared state, not drift.
+        if recorded.starts_with("/etc/wright")
+            || (boot_managed && recorded == Path::new("/boot"))
+            || is_declared_boot_path(&recorded, &boot_paths, root_dir)
+        {
             continue;
         }
 
@@ -154,7 +175,7 @@ pub async fn execute_audit(
 
 /// Descend into the audited top-level directories only. The root itself is
 /// always descended so the top-level filter can run.
-fn should_descend(path: &Path, root: &Path) -> bool {
+fn should_descend(path: &Path, root: &Path, boot_managed: bool) -> bool {
     if path == root {
         return true;
     }
@@ -170,7 +191,7 @@ fn should_descend(path: &Path, root: &Path) -> bool {
         return true;
     }
     let name = first.as_os_str().to_string_lossy();
-    fhs::AUDITED_TOP_DIRS.contains(&name.as_ref())
+    fhs::AUDITED_TOP_DIRS.contains(&name.as_ref()) || (boot_managed && name == "boot")
 }
 
 /// Re-express a walk path as the root-relative absolute path the registry
@@ -181,6 +202,16 @@ fn root_relative(path: &Path, root: &Path) -> PathBuf {
         Ok(relative) => PathBuf::from("/").join(relative),
         Err(_) => path.to_path_buf(),
     }
+}
+
+fn is_declared_boot_path(recorded: &Path, boot_paths: &[PathBuf], root_dir: &Path) -> bool {
+    boot_paths.iter().any(|declared| {
+        if recorded == declared {
+            return true;
+        }
+        let full = root_dir.join(declared.strip_prefix("/").unwrap_or(declared));
+        recorded.starts_with(declared) && full.is_dir()
+    })
 }
 
 fn describe_kind(file_type: &std::fs::FileType) -> String {
@@ -210,16 +241,18 @@ mod tests {
     #[test]
     fn descend_into_managed_tops_only() {
         let root = Path::new("/");
-        assert!(should_descend(Path::new("/"), root));
-        assert!(should_descend(Path::new("/usr"), root));
-        assert!(should_descend(Path::new("/etc"), root));
-        assert!(should_descend(Path::new("/usr/bin"), root));
-        assert!(!should_descend(Path::new("/home"), root));
-        assert!(!should_descend(Path::new("/proc"), root));
-        assert!(!should_descend(Path::new("/root"), root));
-        // `/var` and `/boot` are in the install scope but not the audit scope.
-        assert!(!should_descend(Path::new("/var"), root));
-        assert!(!should_descend(Path::new("/boot"), root));
+        assert!(should_descend(Path::new("/"), root, false));
+        assert!(should_descend(Path::new("/usr"), root, false));
+        assert!(should_descend(Path::new("/etc"), root, false));
+        assert!(should_descend(Path::new("/usr/bin"), root, false));
+        assert!(!should_descend(Path::new("/home"), root, false));
+        assert!(!should_descend(Path::new("/proc"), root, false));
+        assert!(!should_descend(Path::new("/root"), root, false));
+        // `/var` and `/boot` are in the install scope but not the audit scope
+        // unless the target declares a boot contract.
+        assert!(!should_descend(Path::new("/var"), root, false));
+        assert!(!should_descend(Path::new("/boot"), root, false));
+        assert!(should_descend(Path::new("/boot"), root, true));
     }
 
     #[test]
@@ -232,6 +265,11 @@ mod tests {
         assert!(!fhs::is_audited(Path::new("/usr/src/linux")));
         assert!(!fhs::is_audited(Path::new("/var/lib/wright/wright.db")));
         assert!(!fhs::is_audited(Path::new("/boot/vmlinuz")));
+        assert!(fhs::is_audited_with_boot(Path::new("/boot/vmlinuz"), true));
+        assert!(!fhs::is_audited_with_boot(
+            Path::new("/boot/vmlinuz"),
+            false
+        ));
     }
 
     #[test]

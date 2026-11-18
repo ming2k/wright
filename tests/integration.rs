@@ -7,6 +7,8 @@ mod integration {
     mod batch_failure_test;
     mod bidirectional_resolution_test;
     mod build_test;
+    mod cli_test;
+    mod diagnostic_test;
     mod diversion_test;
     mod dual_dag_scheduler_test;
     mod force_test;
@@ -21,4 +23,6 @@ mod integration {
     mod permission_boundary_test;
     mod plan_snapshot_test;
     mod remove_test;
+    mod support;
+    mod system_e2e_test;
 }

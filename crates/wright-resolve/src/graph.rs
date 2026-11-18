@@ -7,14 +7,16 @@ use crate::error::{ResolveError, Result};
 use wright_model::version;
 use wright_plan::discovery::PlanIndex;
 use wright_plan::manifest::{OutputConfig, PlanManifest};
-use wright_registry::database::{InstalledDb, Origin};
+#[cfg(test)]
+use wright_registry::database::InstalledDb;
+use wright_registry::database::{Origin, ReadOnlyDb};
 
 use crate::{BuildPlanOptions, DepDomain, MatchPolicy, RebuildReason};
 
 pub(super) async fn expand_missing_dependencies(
     plans_to_build: &mut HashSet<PathBuf>,
     index: &PlanIndex,
-    db: &InstalledDb,
+    db: &ReadOnlyDb,
     policies: &[MatchPolicy],
     domain: DepDomain,
     max_depth: usize,
@@ -199,7 +201,7 @@ enum DepDeployment {
     Deployed { all_external: bool },
 }
 
-async fn dep_deployment(db: &InstalledDb, dep_ref: &version::DepRef) -> Result<DepDeployment> {
+async fn dep_deployment(db: &ReadOnlyDb, dep_ref: &version::DepRef) -> Result<DepDeployment> {
     match dep_ref.output() {
         Some(output) => {
             let Some(part) = db.get_part_with_plan(output).await? else {
@@ -235,7 +237,7 @@ async fn dep_deployment(db: &InstalledDb, dep_ref: &version::DepRef) -> Result<D
 async fn dependency_match_label(
     dep_ref: &version::DepRef,
     index: &PlanIndex,
-    db: &InstalledDb,
+    db: &ReadOnlyDb,
     policies: &[MatchPolicy],
 ) -> Result<Option<&'static str>> {
     let deployment = dep_deployment(db, dep_ref).await?;
@@ -274,7 +276,7 @@ async fn dependency_match_label(
 pub(super) async fn dependency_matches_policy(
     dep_name: &str,
     index: &PlanIndex,
-    db: &InstalledDb,
+    db: &ReadOnlyDb,
     policies: &[MatchPolicy],
 ) -> Result<bool> {
     // Exact namespaces make the multi-output fallback unnecessary: a bare
@@ -293,7 +295,7 @@ async fn dependency_plan_differs(
     deployment: DepDeployment,
     dep_ref: &version::DepRef,
     index: &PlanIndex,
-    db: &InstalledDb,
+    db: &ReadOnlyDb,
 ) -> Result<bool> {
     match deployment {
         DepDeployment::Missing => Ok(true),

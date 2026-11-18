@@ -127,11 +127,11 @@ pub async fn run(args: DoctorArgs, ctx: &Context<'_>) -> Result<()> {
 
     if args.repair {
         if !args.dry_run {
-            crate::operations::clean::recover_interrupted_purge(ctx.config, &ctx.db_path)?;
+            crate::operations::clean::recover_interrupted_purge(ctx.config(), &ctx.db_path)?;
         }
         let db = ctx.open_db().await?;
         return crate::operations::dbadmin::execute_reindex(
-            ctx.config,
+            ctx.config(),
             &root_dir,
             &db,
             args.from_store,
@@ -153,11 +153,11 @@ pub async fn run(args: DoctorArgs, ctx: &Context<'_>) -> Result<()> {
     }
 
     match ctx.open_read_only().await {
-        Ok(db) => crate::operations::doctor::execute_doctor(&db, &ctx.root_dir, ctx.config).await,
+        Ok(db) => crate::operations::doctor::execute_doctor(&db, &ctx.root_dir, ctx.config()).await,
         Err(e) => {
             // A damaged registry must not take `doctor` down with it.
             let reason = crate::util::diagnostic::flatten_error_causes(&e);
-            crate::operations::doctor::execute_doctor_degraded(ctx.config, &reason).await
+            crate::operations::doctor::execute_doctor_degraded(ctx.config(), &reason).await
         }
     }
 }

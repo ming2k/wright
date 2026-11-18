@@ -10,7 +10,7 @@ negative_knowledge: true
 
 # 0061. Three-phase pipeline viewport, causal resolution table, and gutterless diagnostics
 
-- Status: Accepted (supersedes [ADR-0059](0059-width-safe-single-line-terminal-output.md); refines the visual layout of [ADR-0021](0021-cargo-style-span-driven-output.md) and [ADR-0060](0060-typed-diagnostics-and-single-fatal-error-boundary.md))
+- Status: Accepted (supersedes [ADR-0059](0059-width-safe-single-line-terminal-output.md); refines the visual layout of [ADR-0021](0021-cargo-style-span-driven-output.md) and [ADR-0060](0060-typed-diagnostics-and-single-fatal-error-boundary.md); Stage 1 row layout extended by [ADR-0062](0062-install-route-column-in-resolution-table.md))
 - Date: 2026-11-15
 - Deciders: Core Engineering Team
 
@@ -58,7 +58,7 @@ Interactive and non-interactive pipeline workflows (`install`, `upgrade`, `build
 ### 2. Stage 1: `Resolving dependencies`
 
 - **Subgroups (2-space indent):** `Targets`, `Dependencies`, `Dependents` (empty groups are omitted).
-- **Rows (4-space indent, 3 left-aligned columns):** `<plan_name>  <version>  <reason>` (padded with 2 spaces between columns).
+- **Rows (4-space indent, 3 left-aligned columns):** `<plan_name>  <version>  <reason>` (padded with 2 spaces between columns). [ADR-0062](0062-install-route-column-in-resolution-table.md) adds a `route` column after `version`; the rest of this layout is unchanged.
 - **Version formatting:**
   - New installation or same-version rebuild: `<new_ver>` (never `none -> <ver>` or `<ver> -> <ver>`).
   - Version transition (upgrade/downgrade): `<old_ver> -> <new_ver>`.
