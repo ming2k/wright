@@ -26,7 +26,12 @@ pub(super) fn collect_file_entries(
 
     // Still using serial or rayon for checksums because it's CPU bound.
     // For now, let's keep it simple.
-    let backup_set: HashSet<&str> = partinfo.backup_files.iter().map(|s| s.as_str()).collect();
+    let backup_set: HashSet<&str> = partinfo
+        .backup_files
+        .iter()
+        .map(|s| s.trim_start_matches('/'))
+        .filter(|s| !s.is_empty())
+        .collect();
     let mut entries = Vec::new();
 
     for entry in raw {
@@ -58,7 +63,7 @@ pub(super) fn collect_file_entries(
             FileType::Directory => None,
         };
 
-        let is_config = backup_set.contains(file_path.as_str());
+        let is_config = backup_set.contains(relative_str.as_str());
 
         let mode = metadata.permissions().mode();
         let file_mode = match file_type {
@@ -231,6 +236,19 @@ pub(super) async fn copy_entries_to_root(
                 let mut new_name = dest_path.as_os_str().to_owned();
                 new_name.push(".wnew");
                 let side_path = PathBuf::from(new_name);
+                if let Ok(existing_meta) = tokio::fs::symlink_metadata(&side_path).await {
+                    if existing_meta.is_file() {
+                        tx.back_up(&side_path).await?;
+                    } else if existing_meta.file_type().is_symlink() {
+                        if let Ok(target) = tokio::fs::read_link(&side_path).await {
+                            tx.record_symlink_replaced(
+                                side_path.clone(),
+                                target.to_string_lossy().into_owned(),
+                            )?;
+                        }
+                        let _ = tokio::fs::remove_file(&side_path).await;
+                    }
+                }
                 move_or_copy(&src_path, &side_path).await.map_err(|e| {
                     WrightError::context(format!("failed to write {}", side_path.display()), e)
                 })?;

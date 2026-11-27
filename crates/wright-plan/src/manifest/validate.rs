@@ -126,6 +126,12 @@ impl PlanManifest {
                                 sub_name
                             )));
                         }
+                        if let Some(ref backup_files) = sub_part.backup {
+                            validate_backup_paths(
+                                &format!("output '{}': backup", sub_name),
+                                backup_files,
+                            )?;
+                        }
                     }
                 }
             }
@@ -133,6 +139,10 @@ impl PlanManifest {
             return Err(WrightError::ValidationError(
                 "[[discard]] is only valid for multi-output plans".to_string(),
             ));
+        }
+
+        if let Some(ref backup) = self.backup {
+            validate_backup_paths("backup", &backup.files)?;
         }
 
         for rule in &self.discard {
@@ -197,6 +207,31 @@ fn validate_pipeline_isolation(
         if let Err(error) = isolation.parse::<wright_model::isolation::IsolationLevel>() {
             return Err(WrightError::ValidationError(format!(
                 "{scope} stage '{name}': invalid isolation level '{isolation}': {error}"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn validate_backup_paths(scope: &str, files: &[String]) -> Result<()> {
+    for path in files {
+        if !path.starts_with('/') {
+            return Err(WrightError::ValidationError(format!(
+                "{scope}: path '{path}' must be absolute (start with '/')"
+            )));
+        }
+        if path == "/" || path.ends_with('/') {
+            return Err(WrightError::ValidationError(format!(
+                "{scope}: path '{path}' must name a file, not a directory"
+            )));
+        }
+        if path
+            .split('/')
+            .skip(1)
+            .any(|seg| seg.is_empty() || seg == "." || seg == "..")
+        {
+            return Err(WrightError::ValidationError(format!(
+                "{scope}: path '{path}' must be clean (no empty, '.', or '..' segments)"
             )));
         }
     }
@@ -348,5 +383,54 @@ script = "strip ${STAGING_DIR}/usr/bin/test"
             "expected validation error for 'outputs' stage, got: {}",
             msg
         );
+    }
+
+    #[test]
+    fn test_backup_paths_must_be_clean_and_absolute() {
+        for bad in [
+            "etc/app.conf",
+            "/",
+            "/etc/app/",
+            "/etc//app.conf",
+            "/etc/../app.conf",
+            "/etc/./app.conf",
+        ] {
+            let toml_str = format!(
+                r#"
+name = "test"
+version = "1.0.0"
+release = 1
+description = "test"
+license = "MIT"
+arch = "x86_64"
+
+[[output]]
+backup = ["{bad}"]
+"#
+            );
+            assert!(
+                PlanManifest::parse(&toml_str).is_err(),
+                "backup path '{bad}' should be rejected"
+            );
+        }
+
+        let multi_bad = r#"
+name = "test"
+version = "1.0.0"
+release = 1
+description = "test"
+license = "MIT"
+arch = "x86_64"
+
+[[output]]
+name = "test"
+
+[[output]]
+name = "test-conf"
+description = "config"
+include = ["/etc/**"]
+backup = ["etc/test.conf"]
+"#;
+        assert!(PlanManifest::parse(multi_bad).is_err());
     }
 }

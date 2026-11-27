@@ -117,6 +117,8 @@ pub async fn upgrade_part(
         new_entries.len(),
     );
 
+    let config_paths = collect_config_paths(&new_entries);
+
     let file_paths: Vec<&str> = new_entries
         .iter()
         .filter(|e| e.file_type == FileType::File)
@@ -131,6 +133,15 @@ pub async fn upgrade_part(
             && let Some(owner) = owners.get(&entry.path)
             && *owner != partinfo.name
         {
+            if config_paths.contains(&entry.path)
+                && tokio::fs::symlink_metadata(root_dir.join(entry.path.trim_start_matches('/')))
+                    .await
+                    .is_ok()
+            {
+                // Live config file will be preserved in place and the new
+                // default written as `<path>.wnew`, so no diversion occurs.
+                continue;
+            }
             debug!(
                 event = "upgrade.file_diverted",
                 plan_name = partinfo.name,
@@ -190,9 +201,11 @@ pub async fn upgrade_part(
 
     // Back up every existing path the upgrade overwrites, through the unified
     // transaction (same-inode moves into the under-root backup store).
+    // Declared config files are left in place so `copy_entries_to_root` sees
+    // the live file and writes the incoming default alongside as `<path>.wnew`.
     let overlapping: Vec<_> = existing_files
         .iter()
-        .filter(|f| new_paths.contains(f.path.as_str()))
+        .filter(|f| new_paths.contains(f.path.as_str()) && !config_paths.contains(&f.path))
         .collect();
 
     for file in overlapping {
@@ -218,8 +231,6 @@ pub async fn upgrade_part(
         }
     }
 
-    let config_paths = collect_config_paths(&new_entries);
-
     let preserved_configs = match copy_entries_to_root(
         &new_entries,
         temp_dir.path(),
@@ -239,7 +250,14 @@ pub async fn upgrade_part(
     };
 
     for path in preserved_configs {
-        info!(event = "upgrade.config_preserved", path, "Preserved config");
+        warn!(
+            event = "upgrade.config_preserved",
+            plan_name = partinfo.name,
+            path = %path,
+            "Preserved {}; new default written to {}.wnew",
+            path,
+            path
+        );
     }
 
     let to_delete_paths: Vec<&str> = existing_files

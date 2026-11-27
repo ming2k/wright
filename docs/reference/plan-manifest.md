@@ -289,9 +289,10 @@ Relations are per-output.
 
 ### Backup Files
 
-Files listed in `backup` are treated as user-owned config files:
+Files listed in `backup` are treated as user-owned config files. Each entry must be a clean absolute path starting with `/` (validated by `PlanManifest::validate`):
 
-- **On upgrade:** the new default is written as `<path>.wnew`. The live file is left intact.
+- **On install or forced redeploy:** if the target path already exists on disk, the live file is left intact, no diversion occurs, and the incoming default is written alongside as `<path>.wnew` with a warning. If absent, the default is installed directly.
+- **On upgrade:** if the live file exists on disk, it is left intact and the new default is written as `<path>.wnew` (any prior `.wnew` is backed up inside the transaction so rollback restores it). If the live file was deleted, the incoming default is installed directly.
 - **On remove:** config files are not deleted.
 
 ## Default Stages

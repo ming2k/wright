@@ -399,9 +399,10 @@ Relations are **per-output**, not per-plan. In multi-output mode, each sub-part 
 
 #### Backup Files
 
-Files listed in `backup` are treated as **user-owned config files**:
+Files listed in `backup` are treated as **user-owned config files**. List clean absolute paths starting with `/` (for example, `"/etc/nginx/nginx.conf"`):
 
-- **On upgrade:** the new default is always written alongside as `<path>.wnew` (e.g. `/etc/nginx/nginx.conf.wnew`) and a warning is printed. The live file is left intact so user customisations are never lost.
+- **On install or redeploy:** if the file already exists on disk (for example after a remove-then-install cycle or forced redeploy), Wright leaves the live file intact, writes the incoming default alongside as `<path>.wnew`, and prints a warning.
+- **On upgrade:** when the live file exists, Wright leaves it intact and writes the new default alongside as `<path>.wnew` (for example `/etc/nginx/nginx.conf.wnew`) with a warning. If the live file is missing, Wright installs the new default directly.
 - **On remove:** config files are **not deleted**, even when the part is removed.
 
 ## Handle Circular Dependencies

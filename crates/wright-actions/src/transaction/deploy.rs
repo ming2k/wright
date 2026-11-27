@@ -5,7 +5,7 @@ use tracing::{debug, info, trace, warn};
 
 use crate::error::{Result, WrightError};
 use crate::transaction::context::TransactionContext;
-use crate::transaction::fs::{collect_file_entries, copy_entries_to_root};
+use crate::transaction::fs::{collect_config_paths, collect_file_entries, copy_entries_to_root};
 use crate::transaction::hooks::{log_running_hook, read_hooks, run_deploy_script};
 use wright_model::version::{self, Version};
 use wright_part::archive;
@@ -650,6 +650,8 @@ pub async fn deploy_part_with_origin(
         "Installing package"
     );
 
+    let config_paths = collect_config_paths(&file_entries);
+
     let file_paths: Vec<&str> = file_entries
         .iter()
         .filter(|e| e.file_type == FileType::File)
@@ -665,6 +667,15 @@ pub async fn deploy_part_with_origin(
             && let Some(owner_name) = owners.get(&entry.path)
             && owner_name.as_str() != partinfo.name
         {
+            if config_paths.contains(&entry.path)
+                && tokio::fs::symlink_metadata(root_dir.join(entry.path.trim_start_matches('/')))
+                    .await
+                    .is_ok()
+            {
+                // Live config file will be preserved in place and the new
+                // default written as `<path>.wnew`, so no diversion occurs.
+                continue;
+            }
             debug!(
                 event = "deploy.file_diverted",
                 plan_name = partinfo.name,
@@ -726,22 +737,33 @@ pub async fn deploy_part_with_origin(
         }
     }
 
-    match copy_entries_to_root(
+    let preserved_configs = match copy_entries_to_root(
         &file_entries,
         temp_dir.path(),
         root_dir,
         tx.fs(),
-        &HashSet::new(),
+        &config_paths,
         &divert_paths,
     )
     .await
     {
-        Ok(_) => {}
+        Ok(paths) => paths,
         Err(e) => {
             warn!(event = "deploy.failed_rollback", error = %e, "Deployment failed, rolling back");
             tx.rollback().await?;
             return Err(e);
         }
+    };
+
+    for path in preserved_configs {
+        warn!(
+            event = "deploy.config_preserved",
+            plan_name = partinfo.name,
+            path = %path,
+            "Preserved {}; new default written to {}.wnew",
+            path,
+            path
+        );
     }
 
     let plan_source = archive::read_plan_source(temp_dir.path());
