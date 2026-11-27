@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.8.10] - 2026-11-27
+
+### Changed
+- **Pruned auxiliary repository tooling files.** Removed `Containerfile`, `deny.toml`, `.docgov.yml`/`.docgov.lock`, and the standalone `fuzz/` harness, and dropped unused `bubblewrap` from CI/nightly apt packages.
+- **Root-level Markdown governance respects `.gitignore`.** `tests/doc_governance.rs` and `docs/dev/standards/taxonomy.md` now ignore gitignored root-level `*.md` files dynamically instead of maintaining a hardcoded list of local agent files.
+
 ## [5.8.9] - 2026-11-27
 
 ### Security
