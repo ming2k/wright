@@ -1,5 +1,20 @@
 # Changelog
 
+## [5.8.9] - 2026-11-27
+
+### Security
+- **Cleared `RUSTSEC-2026-0592` (`url` 2.5.8 -> 2.5.9).** Updated `url` (and `form_urlencoded` 1.2.3) in the workspace and fuzz lockfiles to fix the unbounded recursion stack overflow in `Url::origin()` on nested `blob:` URLs.
+
+### Fixed
+- **Declared `[[output]].backup` config files are preserved across upgrades, forced redeploys, and reinstalls.**
+  - `upgrade_part` no longer moves overlapping declared config files into the rollback backup store before deployment, which previously caused `copy_entries_to_root` to miss the live file and overwrite user configuration instead of writing `<path>.wnew`.
+  - `deploy_part` now passes declared `backup` paths into `copy_entries_to_root`, preserving pre-existing config files on reinstall after removal, forced redeploy, or cross-package shared config paths without triggering file diversion.
+  - Replacing an existing `<path>.wnew` during repeated upgrades now journals the prior `.wnew` through `FsTransaction` so a failed upgrade rolls back both the live config and the previous `.wnew`.
+  - Emits a warning on both `deploy.config_preserved` and `upgrade.config_preserved` naming the preserved path and its `.wnew` sibling.
+- **Validated `[[output]].backup` paths at manifest parse time.** `PlanManifest::validate` rejects non-absolute, trailing-slash, empty-segment, `.`, or `..` backup paths; `collect_file_entries` also normalizes leading slashes defensively for previously sealed archives.
+- **Stale man pages are pruned on rebuild.** `build.rs` clears obsolete `wright*.1` man pages under `target/man/` before regenerating the current CLI set.
+- **`Containerfile` includes `build-base`, `cmake`, and `pkgconf`**, matching the build prerequisites for `aws-lc-sys` and vendored C dependencies, and sets explicit `0755` permissions on `/usr/bin/wright`.
+
 ## [5.8.8] - 2026-11-18
 
 ### Added
