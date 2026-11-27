@@ -3,13 +3,14 @@ FROM alpine:latest AS builder
 RUN apk add --no-cache \
     rust \
     cargo \
-    musl-dev \
+    build-base \
+    cmake \
+    pkgconf \
     sqlite-dev \
     xz-dev \
     bzip2-dev \
     zstd-dev \
-    perl \
-    make
+    perl
 
 WORKDIR /src
 COPY . .
@@ -25,6 +26,7 @@ RUN apk add --no-cache \
     zstd-libs \
     bubblewrap
 
-COPY --from=builder /src/target/release/wright /usr/bin/
+COPY --from=builder /src/target/release/wright /usr/bin/wright
+RUN chmod 0755 /usr/bin/wright
 
 ENTRYPOINT ["wright"]

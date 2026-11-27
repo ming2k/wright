@@ -39,9 +39,22 @@ fn main() {
             .unwrap_or_else(|e| panic!("failed to generate {:?} completions: {}", shell, e));
     }
 
-    // 2. Generate man pages
+    // 2. Generate man pages (clear stale pages from removed subcommands first)
     let man_out = man_output_dir();
     fs::create_dir_all(&man_out).expect("failed to create man output directory");
+    if let Ok(entries) = fs::read_dir(&man_out) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) == Some("1")
+                && path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with("wright"))
+            {
+                let _ = fs::remove_file(path);
+            }
+        }
+    }
 
     let cmd = decorate_command(cmd, "wright".to_string(), "wright".to_string());
     clap_mangen::generate_to(cmd, man_out).expect("failed to generate man pages");
