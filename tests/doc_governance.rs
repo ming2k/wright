@@ -18,9 +18,6 @@ const ROOT_WHITELIST: &[&str] = &[
     "README.md",
     "CHANGELOG.md",
     "CONTRIBUTING.md",
-    "AGENTS.md",
-    "CLAUDE.md",
-    "GEMINI.md",
     "LICENSE",
     "LICENSE.md",
     "SECURITY.md",
@@ -197,9 +194,24 @@ fn test_doc_links() {
     );
 }
 
+fn gitignored_root_files(root: &Path) -> BTreeSet<String> {
+    let Ok(text) = fs::read_to_string(root.join(".gitignore")) else {
+        return BTreeSet::new();
+    };
+    text.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#') && !line.starts_with('!'))
+        .filter_map(|line| {
+            let trimmed = line.strip_prefix('/').unwrap_or(line);
+            (!trimmed.contains('/') && !trimmed.contains('*')).then(|| trimmed.to_string())
+        })
+        .collect()
+}
+
 #[test]
 fn test_root_whitelist() {
     let root = root();
+    let ignored = gitignored_root_files(&root);
     let mut errors = Vec::new();
 
     let Ok(entries) = fs::read_dir(&root) else {
@@ -211,7 +223,7 @@ fn test_root_whitelist() {
             continue;
         }
         let name = path.file_name().and_then(OsStr::to_str).unwrap_or("");
-        if !ROOT_WHITELIST.contains(&name) {
+        if !ROOT_WHITELIST.contains(&name) && !ignored.contains(name) {
             errors.push(name.to_string());
         }
     }

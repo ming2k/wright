@@ -72,11 +72,10 @@ Only canonical entry points may be Markdown files at the repository root:
 | `README.md` | Project pitch and the shortest path to a working binary |
 | `CHANGELOG.md` | Release history |
 | `CONTRIBUTING.md` | Contributor entry point; links into `docs/dev/` |
-| `AGENTS.md`, `CLAUDE.md`, `GEMINI.md` | Local agent entry points. They are gitignored by design: permitted at the root, but not part of the repository. |
 | `LICENSE`, `LICENSE.md`, `SECURITY.md`, `CODE_OF_CONDUCT.md` | Legal and policy files required at the root |
 
-Everything else belongs under `docs/`. The documentation test rejects any other root-level
-`*.md` file.
+Everything else tracked in the repository belongs under `docs/`. The documentation test rejects
+any other tracked root-level `*.md` file, while ignoring gitignored local Markdown files.
 
 ---
 
