@@ -7,7 +7,7 @@ pipeline enforces. Read it once before opening a pull request.
 
 | Tool | Version | Notes |
 |------|---------|-------|
-| Rust | 1.88 or newer | `edition = "2024"` and the `zip` dependency require it |
+| Rust | 1.89 or newer | `edition = "2024"`, `zip`, and `rusqlite` require it |
 | C toolchain | any | `cc` / `gcc` / `clang`, for vendored C deps |
 | CMake | any | Builds `aws-lc-sys`, pulled in by the TLS transport |
 | pkg-config | any | Locates system libraries at build time |
@@ -16,15 +16,13 @@ System libraries are needed for the non-vendored link steps:
 
 ```bash
 sudo apt-get install -y libsqlite3-dev liblzma-dev libbz2-dev libzstd-dev \
-  pkg-config cmake bubblewrap
+  pkg-config cmake
 ```
 
 The remaining vendored C dependencies (`zstd`, `lzma`, `sqlite` when the
 system package is absent, and `aws-lc` for TLS) build with the C toolchain
 and CMake; git operations use the pure-Rust `gix` crate, so no OpenSSL or
 libgit2 build is involved.
-`bubblewrap` is optional — integration tests that need namespace isolation
-skip themselves when it is unavailable.
 
 ## Build
 

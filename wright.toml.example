@@ -45,6 +45,10 @@ ccache            = false
 #   "perl", "python", "texinfo", "m4", "sed", "gawk",
 # ]
 
+# Inhibit reverse-dependency rebuilds when the updated package's ELF ABI
+# probe proves backward compatibility (override per run with --no-inhibit-rebuild).
+inhibit_abi_rebuild = true
+
 [network]
 download_timeout         = 300
 retry_count              = 3

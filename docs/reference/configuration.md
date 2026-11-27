@@ -38,6 +38,7 @@ nproc_per_isolation = 4
 max_cpus = 16
 stable_toolchain = ["gcc", "glibc", "binutils", "make", "bison", "flex",
                     "perl", "python", "texinfo", "m4", "sed", "gawk"]
+inhibit_abi_rebuild = true
 
 [network]
 download_timeout = 300
@@ -68,6 +69,7 @@ max_concurrent_downloads = 8
 | `nproc_per_isolation` | unset | fixed CPU budget exposed as `NPROC` |
 | `max_cpus` | unset | maximum total CPUs Wright may use |
 | `stable_toolchain` | (see below) | part names treated as stable for rebuild cascade decisions |
+| `inhibit_abi_rebuild` | `true` | skip reverse-dependency rebuilds when ELF ABI analysis proves backward compatibility |
 | `download_timeout` | `300` | network timeout in seconds |
 | `retry_count` | `3` | download retry count |
 | `max_concurrent_downloads` | `8` | upper bound on parallel source downloads across the whole process (prevents thundering-herd on mirror servers when many plans fetch at once) |

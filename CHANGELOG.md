@@ -5,15 +5,21 @@
 ### Security
 - **Cleared `RUSTSEC-2026-0592` (`url` 2.5.8 -> 2.5.9).** Updated `url` (and `form_urlencoded` 1.2.3) in the workspace and fuzz lockfiles to fix the unbounded recursion stack overflow in `Url::origin()` on nested `blob:` URLs.
 
+### Changed
+- **Minimum supported Rust version is 1.89.** Updated `[workspace.package].rust-version` from `1.88` to `1.89` to match the actual MSRV required by `rusqlite 0.41.1`, and verified compilation on `rustc 1.89.0`.
+- **Documented `[build].inhibit_abi_rebuild`** in `wright.toml.example` and `docs/reference/configuration.md`.
+
 ### Fixed
-- **Declared `[[output]].backup` config files are preserved across upgrades, forced redeploys, and reinstalls.**
+- **Declared `[[output]].backup` config files are preserved across upgrades, forced redeploys, reinstalls, and registry rebuilds.**
   - `upgrade_part` no longer moves overlapping declared config files into the rollback backup store before deployment, which previously caused `copy_entries_to_root` to miss the live file and overwrite user configuration instead of writing `<path>.wnew`.
   - `deploy_part` now passes declared `backup` paths into `copy_entries_to_root`, preserving pre-existing config files on reinstall after removal, forced redeploy, or cross-package shared config paths without triggering file diversion.
   - Replacing an existing `<path>.wnew` during repeated upgrades now journals the prior `.wnew` through `FsTransaction` so a failed upgrade rolls back both the live config and the previous `.wnew`.
+  - `wright doctor --reindex` (`rebuild_registry`) now restores `is_config` from each archive's `.PARTINFO` `[backup]` section instead of resetting every file to `is_config = 0`, so subsequent removals and upgrades continue protecting user config files.
   - Emits a warning on both `deploy.config_preserved` and `upgrade.config_preserved` naming the preserved path and its `.wnew` sibling.
+- **Regular files replacing an existing symlink now journal symlink replacement** in `copy_entries_to_root` so a rolled-back deploy or upgrade restores the original symlink target.
 - **Validated `[[output]].backup` paths at manifest parse time.** `PlanManifest::validate` rejects non-absolute, trailing-slash, empty-segment, `.`, or `..` backup paths; `collect_file_entries` also normalizes leading slashes defensively for previously sealed archives.
+- **Fixed musl libc portability.** Replaced glibc-only `libc::__rlimit_resource_t` in `wright-sandbox/src/resources.rs` with a target-aware alias (`libc::c_int` on non-GNU targets) and typed `FICLONE` as `libc::Ioctl` in `wright-actions/src/foundry/layers.rs` so release builds compile cleanly on musl/Alpine.
 - **Stale man pages are pruned on rebuild.** `build.rs` clears obsolete `wright*.1` man pages under `target/man/` before regenerating the current CLI set.
-- **`Containerfile` includes `build-base`, `cmake`, and `pkgconf`**, matching the build prerequisites for `aws-lc-sys` and vendored C dependencies, and sets explicit `0755` permissions on `/usr/bin/wright`.
 
 ## [5.8.8] - 2026-11-18
 
