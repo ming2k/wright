@@ -812,7 +812,7 @@ fn reflink(src: &Path, dest: &Path) -> std::io::Result<()> {
         .create_new(true)
         .open(dest)?;
     // FICLONE from linux/fs.h (_IOW(0x94, 9, int)); not exposed by libc.
-    const FICLONE: libc::c_ulong = 0x4004_9409;
+    const FICLONE: libc::Ioctl = 0x4004_9409;
     // SAFETY: both fds are open files; the kernel clones src's extents onto
     // dest or returns an error (unsupported fs, cross-device, …).
     let rc = unsafe { libc::ioctl(dest_file.as_raw_fd(), FICLONE, src_file.as_raw_fd()) };
