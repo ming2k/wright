@@ -297,6 +297,12 @@ pub(super) async fn copy_entries_to_root(
                     if existing_meta.is_file() {
                         tx.back_up(&dest_path).await?;
                     } else if existing_meta.file_type().is_symlink() {
+                        if let Ok(target) = tokio::fs::read_link(&dest_path).await {
+                            tx.record_symlink_replaced(
+                                dest_path.clone(),
+                                target.to_string_lossy().into_owned(),
+                            )?;
+                        }
                         let _ = tokio::fs::remove_file(&dest_path).await;
                     } else if existing_meta.is_dir() {
                         let _ = tokio::fs::remove_dir_all(&dest_path).await;

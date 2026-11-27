@@ -24,6 +24,8 @@ pub struct RebuiltFile {
     pub file_type: FileType,
     /// Recorded size, or `None` when the path is absent from the live root.
     pub file_size: Option<i64>,
+    /// Whether this path is declared in `[[output]].backup` (`.PARTINFO` `[backup]`).
+    pub is_config: bool,
 }
 
 /// One part to (re)register, derived from an archive in the inventory.
@@ -102,8 +104,14 @@ impl InstalledDb {
                     for file in &part.files {
                         tx.execute(
                             "INSERT INTO files (part_id, path, file_hash, file_type, file_mode, file_size, is_config)
-                             VALUES (?1, ?2, NULL, ?3, NULL, ?4, 0)",
-                            params![part_id, file.path, file.file_type, file.file_size],
+                             VALUES (?1, ?2, NULL, ?3, NULL, ?4, ?5)",
+                            params![
+                                part_id,
+                                file.path,
+                                file.file_type,
+                                file.file_size,
+                                file.is_config
+                            ],
                         )
                         .map_err(|e| WrightError::context("failed to insert rebuilt file", e))?;
                         summary.files += 1;
@@ -217,6 +225,7 @@ mod tests {
                 path: file.to_string(),
                 file_type: FileType::File,
                 file_size: Some(10),
+                is_config: false,
             }],
             dependencies: vec!["libc".to_string()],
             conflicts: vec!["old-tool".to_string()],
@@ -327,5 +336,36 @@ mod tests {
 
         let parts = db.list_parts().await.unwrap();
         assert_eq!(parts[0].origin, Origin::Dependency);
+    }
+
+    #[tokio::test]
+    async fn rebuild_preserves_is_config_flag() {
+        let db = InstalledDb::open_in_memory().await.unwrap();
+        let mut p = part("app", "/usr/bin/app");
+        p.files.push(RebuiltFile {
+            path: "/etc/app/config.toml".to_string(),
+            file_type: FileType::File,
+            file_size: Some(24),
+            is_config: true,
+        });
+
+        db.rebuild_registry(vec![plan("app", vec![p])], HashMap::new())
+            .await
+            .unwrap();
+
+        let rebuilt_part = db.get_part("app").await.unwrap().unwrap();
+        let files = db.get_files(rebuilt_part.id).await.unwrap();
+        assert!(
+            files
+                .iter()
+                .any(|f| f.path == "/etc/app/config.toml" && f.is_config),
+            "rebuilt config file must retain is_config = true"
+        );
+        assert!(
+            files
+                .iter()
+                .any(|f| f.path == "/usr/bin/app" && !f.is_config),
+            "non-config file must remain is_config = false"
+        );
     }
 }

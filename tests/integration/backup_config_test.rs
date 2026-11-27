@@ -602,3 +602,128 @@ chmod 0755 ${{STAGING_DIR}}/usr/bin/app
         "rollback must restore the previous binary"
     );
 }
+
+#[tokio::test]
+async fn test_reindex_preserves_backup_config_on_subsequent_remove() {
+    let db = InstalledDb::open_in_memory().await.unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let ledger = tempfile::tempdir().unwrap();
+    let parts_dir = tempfile::tempdir().unwrap();
+
+    let v1 = build_part_archive(
+        parts_dir.path(),
+        "app",
+        "1.0.0",
+        "default-v1",
+        "bin-v1",
+        true,
+    )
+    .await;
+
+    transaction::deploy_part(&db, &v1, root.path(), false, session(), ledger.path())
+        .await
+        .unwrap();
+
+    let config_path = root.path().join("etc/app/config.toml");
+    std::fs::write(&config_path, "user-custom-config").unwrap();
+
+    // Rebuild the registry from parts_dir (as `wright doctor --reindex` does).
+    let mut cfg = GlobalConfig::default();
+    cfg.general.parts_dir = parts_dir.path().to_path_buf();
+    wright::operations::dbadmin::execute_reindex(&cfg, root.path(), &db, false, false, false)
+        .await
+        .unwrap();
+
+    let part = db.get_part("app").await.unwrap().unwrap();
+    let files = db.get_files(part.id).await.unwrap();
+    assert!(
+        files
+            .iter()
+            .any(|f| f.path == "/etc/app/config.toml" && f.is_config),
+        "reindexed registry must keep is_config = true from .PARTINFO"
+    );
+
+    transaction::remove_part(&db, "app", root.path(), false, session())
+        .await
+        .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&config_path).unwrap(),
+        "user-custom-config",
+        "remove after reindex must still preserve declared backup config"
+    );
+}
+
+#[tokio::test]
+async fn test_regular_file_replacing_symlink_restores_symlink_on_rollback() {
+    let db = InstalledDb::open_in_memory().await.unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let ledger = tempfile::tempdir().unwrap();
+    let archives = tempfile::tempdir().unwrap();
+
+    let plan_tmp = tempfile::tempdir().unwrap();
+    let plan_dir = plan_tmp.path();
+    let plan_toml = r#"
+name = "symrollback"
+version = "1.0.0"
+release = 1
+arch = "x86_64"
+description = "symlink rollback test"
+license = "MIT"
+
+[[output]]
+backup = ["/etc/app/zzz.conf"]
+
+[pipeline.staging]
+isolation = "none"
+script = """
+install -dm755 ${STAGING_DIR}/etc/app
+printf '%s' 'new-regular' > ${STAGING_DIR}/etc/app/aaa
+printf '%s' 'cfg' > ${STAGING_DIR}/etc/app/zzz.conf
+"""
+"#;
+    std::fs::write(plan_dir.join("plan.toml"), plan_toml).unwrap();
+    let manifest = PlanManifest::from_file(&plan_dir.join("plan.toml")).unwrap();
+    let mut config = GlobalConfig::default();
+    let build_tmp = tempfile::tempdir().unwrap();
+    config.build.forge_dir = build_tmp.path().to_path_buf();
+    let foundry = Foundry::new(config);
+    let result = foundry
+        .build(&manifest, plan_dir, Path::new("/"), BuildOptions::default())
+        .await
+        .unwrap();
+    let archive_path =
+        archive::create_part(&result.staging_dir, &manifest, archives.path(), None).unwrap();
+
+    // Pre-populate: a symlink at /etc/app/aaa, a live backup config at /etc/app/zzz.conf,
+    // and a directory at /etc/app/zzz.conf.wnew so installation fails right after /etc/app/aaa.
+    let app_dir = root.path().join("etc/app");
+    std::fs::create_dir_all(&app_dir).unwrap();
+    let sym_path = app_dir.join("aaa");
+    std::os::unix::fs::symlink("/original/symlink/target", &sym_path).unwrap();
+    std::fs::write(app_dir.join("zzz.conf"), "live-config").unwrap();
+    std::fs::create_dir(app_dir.join("zzz.conf.wnew")).unwrap();
+
+    let err = transaction::deploy_part(
+        &db,
+        &archive_path,
+        root.path(),
+        false,
+        session(),
+        ledger.path(),
+    )
+    .await;
+    assert!(
+        err.is_err(),
+        "deploy should fail when .wnew hits an existing directory"
+    );
+
+    let meta = std::fs::symlink_metadata(&sym_path).unwrap();
+    assert!(
+        meta.file_type().is_symlink(),
+        "rollback must restore replaced symlink"
+    );
+    assert_eq!(
+        std::fs::read_link(&sym_path).unwrap(),
+        Path::new("/original/symlink/target")
+    );
+}

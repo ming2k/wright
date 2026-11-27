@@ -4,7 +4,7 @@
 //! snapshot it before a risky change, restore it from a snapshot, or rebuild
 //! it from the inventory when it has been damaged.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
@@ -369,10 +369,16 @@ fn build_plans(candidates: &[ArchiveCandidate], root_dir: &Path) -> Result<Vec<R
 
     for candidate in candidates {
         let info = &candidate.partinfo;
+        let backup_set: HashSet<&str> = info
+            .backup_files
+            .iter()
+            .map(|s| s.trim_start_matches('/'))
+            .filter(|s| !s.is_empty())
+            .collect();
         let files = candidate
             .files
             .iter()
-            .map(|path| stat_file(root_dir, path))
+            .map(|path| stat_file(root_dir, path, &backup_set))
             .collect::<Vec<_>>();
 
         let part = RebuiltPart {
@@ -410,8 +416,10 @@ fn build_plans(candidates: &[ArchiveCandidate], root_dir: &Path) -> Result<Vec<R
     Ok(by_plan.into_values().collect())
 }
 
-fn stat_file(root_dir: &Path, recorded: &str) -> RebuiltFile {
-    let absolute = root_dir.join(recorded.trim_start_matches('/'));
+fn stat_file(root_dir: &Path, recorded: &str, backup_set: &HashSet<&str>) -> RebuiltFile {
+    let trimmed = recorded.trim_start_matches('/');
+    let is_config = backup_set.contains(trimmed);
+    let absolute = root_dir.join(trimmed);
     match std::fs::symlink_metadata(&absolute) {
         Ok(meta) => {
             let file_type = meta.file_type();
@@ -426,12 +434,14 @@ fn stat_file(root_dir: &Path, recorded: &str) -> RebuiltFile {
                 path: recorded.to_string(),
                 file_type: kind,
                 file_size: size,
+                is_config,
             }
         }
         Err(_) => RebuiltFile {
             path: recorded.to_string(),
             file_type: FileType::File,
             file_size: None,
+            is_config,
         },
     }
 }
@@ -497,16 +507,27 @@ mod tests {
     fn stat_file_reports_type_and_size() {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(tmp.path().join("usr/bin")).unwrap();
+        std::fs::create_dir_all(tmp.path().join("etc/demo")).unwrap();
         std::fs::write(tmp.path().join("usr/bin/demo"), vec![0u8; 7]).unwrap();
+        std::fs::write(tmp.path().join("etc/demo/demo.conf"), b"k=v").unwrap();
 
-        let file = stat_file(tmp.path(), "/usr/bin/demo");
+        let backup_set: HashSet<&str> = ["etc/demo/demo.conf"].into_iter().collect();
+
+        let file = stat_file(tmp.path(), "/usr/bin/demo", &backup_set);
         assert_eq!(file.file_type, FileType::File);
         assert_eq!(file.file_size, Some(7));
+        assert!(!file.is_config);
 
-        let dir = stat_file(tmp.path(), "/usr/bin");
+        let cfg = stat_file(tmp.path(), "/etc/demo/demo.conf", &backup_set);
+        assert_eq!(cfg.file_type, FileType::File);
+        assert!(cfg.is_config);
+
+        let dir = stat_file(tmp.path(), "/usr/bin", &backup_set);
         assert_eq!(dir.file_type, FileType::Directory);
+        assert!(!dir.is_config);
 
-        let missing = stat_file(tmp.path(), "/usr/bin/nope");
+        let missing = stat_file(tmp.path(), "/usr/bin/nope", &backup_set);
         assert_eq!(missing.file_size, None);
+        assert!(!missing.is_config);
     }
 }

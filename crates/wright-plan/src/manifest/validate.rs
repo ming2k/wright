@@ -220,7 +220,7 @@ fn validate_backup_paths(scope: &str, files: &[String]) -> Result<()> {
                 "{scope}: path '{path}' must be absolute (start with '/')"
             )));
         }
-        if path == "/" || path.ends_with('/') {
+        if path.ends_with('/') {
             return Err(WrightError::ValidationError(format!(
                 "{scope}: path '{path}' must name a file, not a directory"
             )));
