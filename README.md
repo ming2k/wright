@@ -25,10 +25,14 @@ See [Distribution Model](docs/explanation/distribution-model.md).
 ## Build
 
 ```sh
-cargo build --release
-install -Dm755 target/release/wright /usr/local/bin/wright
-install -Dm644 target/man/*.1 /usr/share/man/man1/
+scripts/install.sh                 # build + install to /usr/local
+scripts/install.sh --with-config   # also seed /etc/wright/wright.toml
 ```
+
+The script builds a release binary and installs it with the generated man
+pages and bash/zsh/fish completions. It uses sudo or doas only when the
+prefix is not writable. See `scripts/install.sh --help` for `--prefix`,
+`--destdir` (packaging), `--no-build` and `--uninstall`.
 
 ## Quick Start
 
