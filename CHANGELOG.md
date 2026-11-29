@@ -1,5 +1,31 @@
 # Changelog
 
+## [5.9.0] - 2026-11-29
+
+### Added
+- **`scripts/install.sh`** builds a release binary and installs it with man pages and bash/zsh/fish completions, escalating with sudo or doas only when the prefix is not writable. Supports `--prefix`, `--destdir` (packaging), `--sysconfdir`, `--with-config`, `--no-build`, and `--uninstall`.
+- **Plan repositories (ADR-0066).** Any plan root may carry a `repo.toml` declaring `name`, `layout` (`scan` default, or `sharded-v1`), and a `[tiers]` dependency policy. In `sharded-v1` roots a plan lives at `plans/<first two chars>/<name>/plan.toml` and is located with one `stat`, without walking the tree.
+- **Optional `tier` and `tags` plan metadata**, validated as lowercase tokens (`[a-z0-9][a-z0-9_-]*`, tags unique).
+- **New `wright lint` checks:** `L005` directory name differs from plan name, `L006` misplaced `sharded-v1` file, `L007` tier policy (missing tier, undefined tier, forbidden tier dependency, including `mvp.toml` overrides and bare output references), `L008` cross-root shadowing, `L009` unreadable `plan.toml`.
+
+### Changed
+- **Breaking: duplicate plan names within one plan root are a hard error** naming both files, instead of one silently overwriting the other.
+- **Breaking: plan root precedence is explicit.** `plans_dir` wins, then `extra_plans_dirs` in configured order; previously the winner depended on lexicographic path order.
+- **Breaking: output names are held to the plan name rule**, including the 64-character limit.
+- **Breaking: folios live in plan repositories (ADR-0067).** A folio is `<root>/folios/<name>.toml` in any plan root and resolves with plan root precedence; `general.folios_dir` and `wright launch --folios` are removed. Folio names follow the plan-name rule and must match their file. `wright launch` mirrors all active folios into the target repository. New lint checks: `L010` stray entry in `folios/`, `L011` unparseable folio, name mismatch, or unknown plan; `L008` also reports shadowed folios.
+- **Breaking: configuration is strict.** Every section rejects unknown keys (including the removed `folios_dir` and the old `components_dir` alias of `parts_dir`).
+- **Breaking: environment overrides are `WRIGHT_<SECTION>__<KEY>`.** The old single-underscore mapping split keys such as `forge_dir`, so `WRIGHT_BUILD_FORGE_DIR` failed every command and `WRIGHT_GENERAL_PLANS_DIR` was silently ignored; unrelated variables like `WRIGHT_LOG` leaked in as config keys.
+- **Breaking: `plans_dir` defaults to `/var/lib/wright/repo`** (was `/var/lib/wright/plans`), a repository root holding `repo.toml` and the `plans/` shard tree. Move an existing tree or set `plans_dir` explicitly.
+- **`wright launch` mirrors plans as a `sharded-v1` repository** at `<root>/var/lib/wright/repo`, honoring root precedence. It previously copied only plan directories directly under each root (none for a nested or sharded tree), and a later root's copy overwrote an earlier one.
+- **`wright list` collapses single same-named outputs.** A plan whose only deployed output shares its name is listed as `plan` (e.g. `procps-ng`); multi-output plans and differently named outputs stay `plan:output`. `--json` always emits the full `plan:output` target.
+- **Plan discovery skips hidden directories** (`.git`, editor state) in every root.
+- **`wright lint` with no targets lints every indexed plan** (it previously linted nothing), and error-level diagnostics now fail the lint.
+- **Breaking (library): `PlanIndex` is root-aware.** `path_for`/`entry_for` return `Result<Option<_>>`; bulk views move to `PlanIndex::catalog()`; `from_entries` and `discover_plan_paths` are removed.
+
+### Fixed
+- **`wright launch --plans <DIR>` builds from that repository.** The override previously affected only mirroring and folio lookup; plans present only in `<DIR>` failed with "Target not found".
+- **Bare dependency references to another plan's output** no longer produce a false "not in the plan index" lint warning.
+
 ## [5.8.10] - 2026-11-27
 
 ### Changed
