@@ -28,7 +28,7 @@ matching host first.
 | Strategy | Command | When to use |
 |----------|---------|-------------|
 | **Folio file** | `wright launch --root <root> --folio <file>` | The folio fully describes the system. One command, one artifact. |
-| **Folio reference** | `wright launch --root <root> --plans <plans> --folios <folios> @<name>` | Plans and folios use peer search directories. Composable: `@base @desktop`. |
+| **Folio reference** | `wright launch --root <root> --plans <repo> @<name>` | Folios come from each plan repository's `folios/`. Composable: `@base @desktop`. |
 | **Plan names** | `wright launch --root <root> --plans <dir> <names...>` | Ad-hoc or experimental target. No folio needed. |
 
 ## Strategy 1: Launch from a Folio File
@@ -38,7 +38,7 @@ assumptions, and optionally runs post-launch hooks for system configuration.
 Point `--folio` at it directly:
 
 ```bash
-wright launch --root /mnt/new --folio ./folios/core.toml
+wright launch --root /mnt/new --folio ./core.toml
 ```
 
 This is the simplest path: one file fully describes the target.
@@ -100,23 +100,22 @@ See [How to write a folio](write-a-folio.md) for the complete folio format.
 
 ## Strategy 2: Launch from Folio References
 
-Keep folios in a dedicated directory that is a peer of the plans directory.
-Use `--plans` to override plan discovery and `--folios` to override folio
-discovery.
+Keep folios in the `folios/` directory of a plan repository. Use `--plans` to
+search another repository first, for both its plans and its folios.
 
 ```bash
-# Launch the @core folio with peer source directories
-wright launch --root /mnt/new --plans ./plans --folios ./folios @core
+# Launch the @core folio from a repository checkout
+wright launch --root /mnt/new --plans ./repo @core
 
 # Compose multiple folios
-wright launch --root /mnt/new --plans ./plans --folios ./folios @base @desktop
+wright launch --root /mnt/new --plans ./repo @base @desktop
 
 # Mix folios with explicit plan names
-wright launch --root /mnt/new --plans ./plans --folios ./folios @core vim curl
+wright launch --root /mnt/new --plans ./repo @core vim curl
 ```
 
-If the overrides are omitted, Wright uses the configured `plans_dir` and
-`folios_dir`:
+Without `--plans`, Wright uses the configured `plans_dir` and
+`extra_plans_dirs`:
 
 ```bash
 wright launch --root /mnt/new @core
@@ -126,10 +125,11 @@ wright launch --root /mnt/new @core
 
 When you write `@core`, Wright searches:
 
-1. `<DIR>/core.toml` under the directory passed to `--folios`, when set
-2. `<folios_dir>/core.toml`
+1. `<DIR>/folios/core.toml` for the repository passed to `--plans`, when set
+2. `<plans_dir>/folios/core.toml`
+3. `<root>/folios/core.toml` for each `extra_plans_dirs` entry, in order
 
-Wright never searches for folios under `plans_dir`.
+The first match wins.
 
 ## Strategy 3: Launch with Explicit Plan Names
 
@@ -177,7 +177,7 @@ After launch, the target has a fully populated `wright.db`.  Running
 Before a full launch, verify what would happen:
 
 ```bash
-wright launch --root /mnt/new --folio ./folios/core.toml --dry-run
+wright launch --root /mnt/new --folio ./core.toml --dry-run
 wright launch --root /mnt/new --plans ./plans @core --dry-run
 ```
 
@@ -190,7 +190,7 @@ externals and hooks that would be applied — without writing any files.
 changed a plan on the host, re-run the same command:
 
 ```bash
-wright launch --root /mnt/new --folio ./folios/core.toml
+wright launch --root /mnt/new --folio ./core.toml
 ```
 
 - Plans already deployed and matching their source are **skipped**.
@@ -208,7 +208,7 @@ checkpointing means individual plans resume from their last completed stage.
 To force every plan to rebuild and redeploy, even if already present:
 
 ```bash
-wright launch --root /mnt/new --folio ./folios/core.toml --force
+wright launch --root /mnt/new --folio ./core.toml --force
 ```
 
 ## Verifying the Result
@@ -271,11 +271,11 @@ The target is self-contained.  Examine it directly:
 # The target has its own database
 ls -lh /mnt/new/var/lib/wright/wright.db
 
-# Plans were copied into the target
-ls /mnt/new/var/lib/wright/plans/
+# Plans were mirrored into the target as a sharded-v1 repository
+ls /mnt/new/var/lib/wright/repo/plans/
 
-# Folios were copied too
-ls /mnt/new/var/lib/wright/folios/
+# Folios were mirrored into the same repository
+ls /mnt/new/var/lib/wright/repo/folios/
 
 # The target's own wright.toml
 cat /mnt/new/etc/wright/wright.toml

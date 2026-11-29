@@ -17,6 +17,12 @@ pub fn plan_search_dirs(config: &GlobalConfig) -> Vec<PathBuf> {
     dirs
 }
 
+/// Folio search directories: `<root>/folios` of every plan root, in plan
+/// root precedence order (ADR-0067).
+pub fn folio_search_dirs(config: &GlobalConfig) -> Vec<PathBuf> {
+    wright_plan::repo::folio_dirs(&plan_search_dirs(config))
+}
+
 pub fn setup_part_store(config: &GlobalConfig) -> Result<LocalPartStore> {
     let mut store = LocalPartStore::new();
     store.add_search_dir(config.general.parts_dir.clone());
@@ -36,8 +42,8 @@ pub fn resolve_targets(
             continue;
         }
 
-        if let Some(path) = index.path_for(clean_target) {
-            plans_to_build.insert(path.clone());
+        if let Some(path) = index.path_for(clean_target)? {
+            plans_to_build.insert(path);
         } else {
             let plan_path = PathBuf::from(clean_target);
             let manifest_path = if plan_path.is_file() {

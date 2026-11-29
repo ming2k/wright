@@ -125,7 +125,6 @@ impl TestRoot {
         let dir = tempfile::tempdir().unwrap();
         let base = dir.path();
         let plans_dir = base.join("plans");
-        let folios_dir = base.join("folios");
         let parts_dir = base.join("parts");
         let store_dir = base.join("store");
         let source_dir = base.join("sources");
@@ -138,7 +137,6 @@ impl TestRoot {
         let db_path = state_dir.join("wright.db");
         for dir in [
             &plans_dir,
-            &folios_dir,
             &parts_dir,
             &store_dir,
             &source_dir,
@@ -159,7 +157,6 @@ impl TestRoot {
                 r#"[general]
 arch = "x86_64"
 plans_dir = "{}"
-folios_dir = "{}"
 parts_dir = "{}"
 store_dir = "{}"
 source_dir = "{}"
@@ -178,7 +175,6 @@ download_timeout = 300
 retry_count = 3
 "#,
                 plans_dir.display(),
-                folios_dir.display(),
                 parts_dir.display(),
                 store_dir.display(),
                 source_dir.display(),

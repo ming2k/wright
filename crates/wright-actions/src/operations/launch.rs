@@ -61,11 +61,10 @@ pub struct LaunchRequest {
 pub enum LaunchSource {
     /// Direct path to a single `folio.toml`.
     Folio(PathBuf),
-    /// Mix of plan names and `@folio` references, with optional
-    /// overrides for the plans and folios search roots.
+    /// Mix of plan names and `@folio` references, with an optional plan
+    /// repository root searched first (its `folios/` included).
     Targets {
         plans_dir: Option<PathBuf>,
-        folios_dir: Option<PathBuf>,
         targets: Vec<String>,
     },
 }
@@ -81,8 +80,9 @@ struct LaunchPlan {
     hooks: Vec<Hook>,
     /// Optional boot contract that must hold inside the target after hooks.
     boot: Option<BootManifest>,
-    /// Folio manifest files to mirror into the target root.
-    folio_files: Vec<PathBuf>,
+    /// `--folio FILE` as `(declared name, path)`: mirrored into the target
+    /// repository's `folios/`, overriding a repository folio of that name.
+    launched_folio: Option<(String, PathBuf)>,
     /// Plan source directories to mirror into the target root.
     plans_dirs: Vec<PathBuf>,
 }
@@ -115,6 +115,13 @@ pub async fn execute_launch(
     // `--db` overrides the derived registry path. Deployment and resolution
     // must agree on this path even when the caller supplied an explicit one.
     launch_config.general.db_path = db_path.to_path_buf();
+    // Build from exactly the roots the launch resolved: `--plans` first,
+    // then the configured ones. Resolution, folios, and the target mirror
+    // must all see the same repositories.
+    if let Some((primary, extra)) = plan.plans_dirs.split_first() {
+        launch_config.general.plans_dir = primary.clone();
+        launch_config.general.extra_plans_dirs = extra.to_vec();
+    }
 
     if request.dry_run {
         print_dry_run(
@@ -242,31 +249,34 @@ fn resolve_launch_plan(source: &LaunchSource, config: &GlobalConfig) -> Result<L
     match source {
         LaunchSource::Folio(path) => {
             let manifest = FolioManifest::load(path)?;
+            if !folio::is_valid_name(&manifest.folio.name) {
+                return Err(forge_err(format!(
+                    "{}: invalid folio name '{}': must match [a-z0-9][a-z0-9._+-]*",
+                    path.display(),
+                    manifest.folio.name
+                )));
+            }
             let plans_dirs = host_plans_dirs(config, None);
             Ok(LaunchPlan {
                 label: format!("folio {} {}", manifest.folio.name, manifest.folio.version),
+                launched_folio: Some((manifest.folio.name.clone(), path.clone())),
                 manifest_name: manifest.folio.name,
                 manifest_version: manifest.folio.version,
                 targets: manifest.folio.plans,
                 provides: manifest.provides,
                 hooks: manifest.hooks,
                 boot: manifest.boot,
-                folio_files: vec![path.clone()],
                 plans_dirs,
             })
         }
-        LaunchSource::Targets {
-            plans_dir,
-            folios_dir,
-            targets,
-        } => {
+        LaunchSource::Targets { plans_dir, targets } => {
             if targets.is_empty() {
                 return Err(forge_err(
                     "wright launch needs --folio or one or more targets; nothing to do",
                 ));
             }
             let plans_dirs = host_plans_dirs(config, plans_dir.as_deref());
-            let folio_dirs = folio_search_dirs(config, folios_dir.as_deref());
+            let folio_dirs = wright_plan::repo::folio_dirs(&plans_dirs);
             let expansion: Expansion = folio::expand(targets, &folio_dirs)?;
             if expansion.plans.is_empty() {
                 return Err(forge_err("no plans to forge after expanding folios"));
@@ -279,7 +289,7 @@ fn resolve_launch_plan(source: &LaunchSource, config: &GlobalConfig) -> Result<L
                 provides: expansion.provides,
                 hooks: expansion.hooks,
                 boot: expansion.boot,
-                folio_files: expansion.referenced,
+                launched_folio: None,
                 plans_dirs,
             })
         }
@@ -294,18 +304,6 @@ fn host_plans_dirs(config: &GlobalConfig, override_: Option<&Path>) -> Vec<PathB
     }
     dirs.push(config.general.plans_dir.clone());
     dirs.extend(config.general.extra_plans_dirs.iter().cloned());
-    dedup(dirs)
-}
-
-/// Folio search directories.  Folios are peers of plans, not nested inside
-/// them: only `--folios <DIR>` (if given) and the configured `folios_dir`
-/// are consulted.
-fn folio_search_dirs(config: &GlobalConfig, override_: Option<&Path>) -> Vec<PathBuf> {
-    let mut dirs = Vec::new();
-    if let Some(o) = override_ {
-        dirs.push(o.to_path_buf());
-    }
-    dirs.push(config.general.folios_dir.clone());
     dedup(dirs)
 }
 
@@ -509,8 +507,7 @@ fn ensure_target_skeleton(root_dir: &Path) -> io::Result<()> {
         "var/lib/wright/store",
         "var/lib/wright/staging",
         "var/lib/wright/locks",
-        "var/lib/wright/plans",
-        "var/lib/wright/folios",
+        "var/lib/wright/repo",
         "var/lib/wright/sources",
         "var/lib/wright/ledger",
         "var/log/wright",
@@ -528,26 +525,20 @@ fn ensure_target_skeleton(root_dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Mirror host plan directories and folio files into the target so the
-/// deployed system can self-maintain without referring back to the host.
-fn sync_sources(plan: &LaunchPlan, config: &GlobalConfig, root_dir: &Path) -> Result<()> {
-    let target_plans = root_dir.join("var/lib/wright/plans");
-    let target_folios = root_dir.join("var/lib/wright/folios");
+/// Plan repository of a launched system, relative to its root.
+const TARGET_REPO: &str = "var/lib/wright/repo";
 
-    let mut plan_names: HashSet<OsString> = HashSet::new();
-    for dir in &plan.plans_dirs {
-        plan_names.extend(sync_plans_dir(dir, &target_plans)?);
-    }
-    // The host's `extra_plans_dirs` may sit outside the plans search dirs the
-    // launch used; mirror them too so the deployed system sees the same plan
-    // set as the host.
-    for dir in &config.general.extra_plans_dirs {
-        if !plan.plans_dirs.contains(dir) {
-            plan_names.extend(sync_plans_dir(dir, &target_plans)?);
-        }
-    }
-    prune_target_plans(&target_plans, &plan_names)?;
-    sync_folios(&plan.folio_files, &target_folios)?;
+/// Mirror the host plan repositories into the target so the deployed system
+/// can self-maintain without referring back to the host.
+fn sync_sources(plan: &LaunchPlan, config: &GlobalConfig, root_dir: &Path) -> Result<()> {
+    // `plans_dirs` is every host root in precedence order (`--plans`, then
+    // `plans_dir`, then `extra_plans_dirs`): the first root wins.
+    let index = wright_plan::PlanIndex::discover(&plan.plans_dirs)?;
+    let launched = plan
+        .launched_folio
+        .as_ref()
+        .map(|(name, path)| (name.as_str(), path.as_path()));
+    sync_plan_repo(&index, launched, &root_dir.join(TARGET_REPO))?;
     sync_executors(
         &config.general.executors_dir,
         &root_dir.join("etc/wright/executors"),
@@ -567,92 +558,92 @@ fn sync_executors(source: &Path, target: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Mirror every plan directory under `source` (any subdir containing a
-/// `plan.toml`) into `target_plans`.
-fn sync_plans_dir(source: &Path, target_plans: &Path) -> Result<HashSet<OsString>> {
-    let mut names = HashSet::new();
-    if !source.exists() {
-        return Ok(names);
-    }
+/// Make `target_repo` a `sharded-v1` mirror of every active host plan
+/// (ADR-0066): `plans/<shard>/<name>/` per plan, whatever the host layout,
+/// plus a `repo.toml` carrying the primary repository's name and tier policy,
+/// and `folios/` holding every active folio plus `launched` (ADR-0067).
+/// Shadowed host copies are never mirrored.
+fn sync_plan_repo(
+    index: &wright_plan::PlanIndex,
+    launched: Option<(&str, &Path)>,
+    target_repo: &Path,
+) -> Result<()> {
+    use wright_plan::repo::{
+        FOLIOS_DIR, REPO_FILE, RepoConfig, RepoLayout, SHARDED_PLANS_DIR, shard_for,
+    };
+
+    let target_plans = target_repo.join(SHARDED_PLANS_DIR);
+    std::fs::create_dir_all(&target_plans).map_err(forge_io)?;
+
+    let descriptor = RepoConfig {
+        layout: RepoLayout::ShardedV1,
+        ..index
+            .roots()
+            .first()
+            .and_then(|root| root.repo.clone())
+            .unwrap_or_else(|| RepoConfig {
+                name: "local".to_string(),
+                layout: RepoLayout::ShardedV1,
+                tiers: Default::default(),
+            })
+    };
+    std::fs::write(target_repo.join(REPO_FILE), descriptor.to_toml()).map_err(forge_io)?;
+
+    let catalog = index.catalog()?;
+    let mut keep: HashSet<PathBuf> = HashSet::new();
     let mut totals = SyncStats::default();
-    let mut count = 0;
-    for entry in std::fs::read_dir(source).map_err(forge_io)? {
-        let entry = entry.map_err(forge_io)?;
-        let path = entry.path();
-        if !path.is_dir() || !path.join("plan.toml").is_file() {
+    for entry in catalog.entries() {
+        let Some(source) = entry.path.parent() else {
             continue;
-        }
-        let name = entry.file_name();
-        names.insert(name.clone());
-        let dest = target_plans.join(&name);
-        let stats = mirror_dir(&path, &dest)
-            .map_err(|e| forge_err(format!("sync plan {}: {}", name.to_string_lossy(), e)))?;
+        };
+        let rel = Path::new(shard_for(&entry.name)).join(&entry.name);
+        let stats = mirror_dir(source, &target_plans.join(&rel))
+            .map_err(|e| forge_err(format!("sync plan {}: {}", entry.name, e)))?;
         debug!(
             event = "launch.plan_synced",
-            plan = %name.to_string_lossy(),
+            plan = %entry.name,
             copied = stats.copied,
             removed = stats.removed,
             "plan synced"
         );
         totals.add(&stats);
-        count += 1;
+        keep.insert(rel);
     }
-    if count > 0 {
-        info!(
-            event = "launch.plans_synced",
-            plans = count,
-            copied = totals.copied,
-            removed = totals.removed,
-            "plan sources synced"
-        );
+    prune_target_plans(&target_plans, &keep)?;
+    info!(
+        event = "launch.plans_synced",
+        plans = keep.len(),
+        copied = totals.copied,
+        removed = totals.removed,
+        "plan sources synced"
+    );
+
+    let mut folios: std::collections::BTreeMap<&str, &Path> = catalog
+        .folios()
+        .map(|f| (f.name.as_str(), f.path.as_path()))
+        .collect();
+    if let Some((name, path)) = launched {
+        folios.insert(name, path);
     }
-    Ok(names)
+    sync_target_folios(&folios, &target_repo.join(FOLIOS_DIR))
 }
 
-/// Remove target plan directories whose host source no longer exists. The
-/// target plan tree is a mirror, not an accumulation.
-fn prune_target_plans(target_plans: &Path, keep: &HashSet<OsString>) -> Result<()> {
-    if !target_plans.exists() {
-        return Ok(());
-    }
-    for entry in std::fs::read_dir(target_plans).map_err(forge_io)? {
-        let entry = entry.map_err(forge_io)?;
-        if keep.contains(&entry.file_name()) {
-            continue;
-        }
-        let path = entry.path();
-        if path.is_dir() {
-            std::fs::remove_dir_all(&path).map_err(forge_io)?;
-        } else {
-            std::fs::remove_file(&path).map_err(forge_io)?;
-        }
-        info!(
-            event = "launch.plan_removed",
-            plan = %entry.file_name().to_string_lossy(),
-            "stale plan source removed"
-        );
-    }
-    Ok(())
-}
-
-/// Copy each referenced folio file into the target.
-fn sync_folios(sources: &[PathBuf], target: &Path) -> Result<()> {
-    if sources.is_empty() {
-        return Ok(());
-    }
+/// Make `target` hold exactly `<name>.toml` for each folio.
+fn sync_target_folios(
+    folios: &std::collections::BTreeMap<&str, &Path>,
+    target: &Path,
+) -> Result<()> {
     std::fs::create_dir_all(target).map_err(forge_io)?;
     let mut wanted: HashSet<OsString> = HashSet::new();
     let mut copied = 0;
-    for src in sources {
-        let name = src
-            .file_name()
-            .ok_or_else(|| forge_err(format!("folio path has no file name: {}", src.display())))?;
-        wanted.insert(name.to_os_string());
-        let dst = target.join(name);
-        if needs_copy(src, &dst) {
-            std::fs::copy(src, &dst).map_err(forge_io)?;
+    for (name, source) in folios {
+        let file = OsString::from(format!("{name}.toml"));
+        let dest = target.join(&file);
+        if needs_copy(source, &dest) {
+            std::fs::copy(source, &dest).map_err(forge_io)?;
             copied += 1;
         }
+        wanted.insert(file);
     }
     for entry in std::fs::read_dir(target).map_err(forge_io)? {
         let entry = entry.map_err(forge_io)?;
@@ -668,10 +659,49 @@ fn sync_folios(sources: &[PathBuf], target: &Path) -> Result<()> {
     }
     info!(
         event = "launch.folios_synced",
-        total = sources.len(),
+        total = folios.len(),
         copied,
         "folios synced"
     );
+    Ok(())
+}
+
+/// Remove target `<shard>/<name>` directories with no active host plan, and
+/// shards left empty. The target plan tree is a mirror, not an accumulation.
+fn prune_target_plans(target_plans: &Path, keep: &HashSet<PathBuf>) -> Result<()> {
+    for shard in std::fs::read_dir(target_plans).map_err(forge_io)? {
+        let shard = shard.map_err(forge_io)?;
+        let shard_path = shard.path();
+        if !shard_path.is_dir() {
+            std::fs::remove_file(&shard_path).map_err(forge_io)?;
+            continue;
+        }
+        for plan in std::fs::read_dir(&shard_path).map_err(forge_io)? {
+            let plan = plan.map_err(forge_io)?;
+            let rel = Path::new(&shard.file_name()).join(plan.file_name());
+            if keep.contains(&rel) {
+                continue;
+            }
+            let path = plan.path();
+            if path.is_dir() {
+                std::fs::remove_dir_all(&path).map_err(forge_io)?;
+            } else {
+                std::fs::remove_file(&path).map_err(forge_io)?;
+            }
+            info!(
+                event = "launch.plan_removed",
+                plan = %plan.file_name().to_string_lossy(),
+                "stale plan source removed"
+            );
+        }
+        if std::fs::read_dir(&shard_path)
+            .map_err(forge_io)?
+            .next()
+            .is_none()
+        {
+            std::fs::remove_dir(&shard_path).map_err(forge_io)?;
+        }
+    }
     Ok(())
 }
 
@@ -962,8 +992,7 @@ fn write_target_wright_toml(root_dir: &Path, config: &GlobalConfig) -> Result<()
         r#"# Generated by `wright launch`.
 [general]
 arch          = "{arch}"
-plans_dir     = "/var/lib/wright/plans"
-folios_dir    = "/var/lib/wright/folios"
+plans_dir     = "/var/lib/wright/repo"
 parts_dir     = "/var/lib/wright/parts"
 store_dir     = "/var/lib/wright/store"
 source_dir    = "/var/lib/wright/sources"
@@ -1303,7 +1332,6 @@ mod tests {
         let request = LaunchRequest {
             source: LaunchSource::Targets {
                 plans_dir: None,
-                folios_dir: None,
                 targets: vec!["x".into()],
             },
             dry_run: false,
@@ -1331,7 +1359,6 @@ mod tests {
         let request = LaunchRequest {
             source: LaunchSource::Targets {
                 plans_dir: None,
-                folios_dir: None,
                 targets: vec!["x".into()],
             },
             dry_run: false,
@@ -1357,7 +1384,6 @@ mod tests {
         let request = LaunchRequest {
             source: LaunchSource::Targets {
                 plans_dir: None,
-                folios_dir: None,
                 targets: vec!["x".into()],
             },
             dry_run: false,
@@ -1389,5 +1415,88 @@ mod tests {
             hook_fingerprint(&hook, "system", 0),
             hook_fingerprint(&hook, "system", 0)
         );
+    }
+
+    fn write_plan(path: &Path, name: &str, marker: &str) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            path,
+            format!(
+                "name = \"{name}\"\nversion = \"1.0.0\"\nrelease = 1\ndescription = \"{marker}\"\nlicense = \"MIT\"\narch = \"x86_64\"\n"
+            ),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn plan_repo_mirror_is_sharded_precedence_ordered_and_pruned() {
+        let temp = tempfile::tempdir().unwrap();
+        let primary = temp.path().join("primary");
+        let extra = temp.path().join("extra");
+        std::fs::create_dir_all(&primary).unwrap();
+        std::fs::write(
+            primary.join("repo.toml"),
+            "name = \"official\"\n[tiers]\ncore = [\"core\"]\n",
+        )
+        .unwrap();
+        // Scan layout on the host, nested arbitrarily.
+        write_plan(&primary.join("net/curl/plan.toml"), "curl", "primary curl");
+        std::fs::write(primary.join("net/curl/fix.patch"), "patch").unwrap();
+        write_plan(&extra.join("curl/plan.toml"), "curl", "shadowed curl");
+        write_plan(&extra.join("zlib/plan.toml"), "zlib", "extra zlib");
+        let folio = |name: &str, marker: &str| {
+            format!("[folio]\nname = \"{name}\"\nversion = \"{marker}\"\n")
+        };
+        std::fs::create_dir_all(primary.join("folios")).unwrap();
+        std::fs::create_dir_all(extra.join("folios")).unwrap();
+        std::fs::write(primary.join("folios/base.toml"), folio("base", "primary")).unwrap();
+        std::fs::write(extra.join("folios/base.toml"), folio("base", "shadowed")).unwrap();
+        std::fs::write(extra.join("folios/desktop.toml"), folio("desktop", "repo")).unwrap();
+        let launched = temp.path().join("my-desktop.toml");
+        std::fs::write(&launched, folio("desktop", "launched")).unwrap();
+
+        let target = temp.path().join("root/var/lib/wright/repo");
+        let stale = target.join("plans/ol/old/plan.toml");
+        write_plan(&stale, "old", "stale");
+        std::fs::create_dir_all(target.join("folios")).unwrap();
+        std::fs::write(target.join("folios/gone.toml"), folio("gone", "stale")).unwrap();
+
+        let index = wright_plan::PlanIndex::discover(&[primary, extra]).unwrap();
+        sync_plan_repo(&index, Some(("desktop", launched.as_path())), &target).unwrap();
+
+        let curl = std::fs::read_to_string(target.join("plans/cu/curl/plan.toml")).unwrap();
+        assert!(curl.contains("primary curl"), "first root must win");
+        assert!(target.join("plans/cu/curl/fix.patch").is_file());
+        assert!(target.join("plans/zl/zlib/plan.toml").is_file());
+        assert!(
+            !target.join("plans/ol").exists(),
+            "stale plan and shard pruned"
+        );
+
+        let read = |rel: &str| std::fs::read_to_string(target.join(rel)).unwrap();
+        assert!(
+            read("folios/base.toml").contains("primary"),
+            "first root's folio wins"
+        );
+        assert!(
+            read("folios/desktop.toml").contains("launched"),
+            "--folio overrides"
+        );
+        assert!(
+            !target.join("folios/gone.toml").exists(),
+            "stale folio pruned"
+        );
+
+        let mirrored = wright_plan::RepoConfig::load(&target).unwrap().unwrap();
+        assert_eq!(mirrored.name, "official");
+        assert_eq!(mirrored.layout, wright_plan::RepoLayout::ShardedV1);
+        assert_eq!(mirrored.tiers["core"], ["core"]);
+
+        let target_index = wright_plan::PlanIndex::discover(&[target]).unwrap();
+        let catalog = target_index.catalog().unwrap();
+        assert_eq!(catalog.names().collect::<Vec<_>>(), ["curl", "zlib"]);
+        let folios: Vec<_> = catalog.folios().map(|f| f.name.as_str()).collect();
+        assert_eq!(folios, ["base", "desktop"]);
+        assert!(catalog.issues().is_empty());
     }
 }

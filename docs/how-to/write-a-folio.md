@@ -9,31 +9,31 @@ For the full field list see [the reference](../reference/folio-manifest.md).
 
 ## Where Folios Live
 
-Folios are bare TOML files that sit in their own directory, a **peer** of
-the plans directory:
+Folios are bare TOML files in the `folios/` directory of a plan repository,
+next to the plans they name:
 
 ```
-/var/lib/wright/
+/var/lib/wright/repo/
+├── repo.toml
 ├── plans/                    # plan recipes
-│   ├── glibc/plan.toml
-│   ├── bash/plan.toml
-│   └── nginx/plan.toml
+│   ├── gl/glibc/plan.toml
+│   ├── ba/bash/plan.toml
+│   └── ng/nginx/plan.toml
 └── folios/                   # system recipes
     ├── core.toml
     ├── desktop.toml
     └── container.toml
 ```
 
-Plans recipes describe how to build a single part; folios describe how to
-combine many parts into a system.  They are separate concerns and live in
-separate trees.
+Plan recipes describe how to build a single part; folios describe how to
+combine many parts into a system. They live in the same repository so they
+are versioned, linted, and mirrored together.
 
-When you reference a folio with `@core`, Wright searches:
-
-1. `wright launch --folios <DIR>` (if given) — `<DIR>/core.toml`
-2. `general.folios_dir` (defaults to `/var/lib/wright/folios`) — `<dir>/core.toml`
-
-The first match wins.  Folios are never searched under `plans_dir`.
+When you reference a folio with `@core`, Wright uses the first
+`<root>/folios/core.toml` among the plan roots: `wright launch --plans <DIR>`
+(if given), then `plans_dir`, then `extra_plans_dirs` in order. The file must
+declare `name = "core"`. Run `wright lint` to check that every plan a folio
+lists exists.
 
 ## Minimal Folio
 
@@ -147,7 +147,7 @@ Test against a disposable target root before applying to the live system:
 ```bash
 # A test directory is not a mount point; production targets should be mounted.
 wright launch --root /mnt/test --allow-directory --folio ./folios/core.toml
-wright launch --root /mnt/test --allow-directory --plans ./plans --folios ./folios @core
+wright launch --root /mnt/test --allow-directory --plans ./repo @core
 wright launch --root /mnt/test --allow-directory @core vim curl
 ```
 
@@ -160,8 +160,8 @@ wright launch --root /mnt/test --allow-directory --plans ./plans @core --dry-run
 
 ## Composing Folios
 
-A folios directory typically holds several manifests, each describing a
-different system profile:
+A repository's `folios/` directory typically holds several manifests, each
+describing a different system profile:
 
 ```
 folios/
@@ -175,7 +175,7 @@ folios/
 Multiple folios can be layered into one target root in a single command:
 
 ```bash
-wright launch --root /mnt/new --plans ./plans --folios ./folios @base @core @desktop
+wright launch --root /mnt/new --plans ./repo @base @core @desktop
 ```
 
 Their `plans`, `[[provide]]`, and `[[hook]]` blocks are merged in order.

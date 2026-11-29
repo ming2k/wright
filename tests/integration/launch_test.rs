@@ -70,7 +70,7 @@ fn write_plan(plans_dir: &std::path::Path, name: &str) {
 
 fn test_config(temp: &std::path::Path) -> GlobalConfig {
     let plans = temp.join("plans");
-    let folios = temp.join("folios");
+    let folios = plans.join("folios");
     let parts = temp.join("parts");
     let store = temp.join("store");
     let sources = temp.join("sources");
@@ -84,7 +84,6 @@ fn test_config(temp: &std::path::Path) -> GlobalConfig {
 
     let mut config = GlobalConfig::default();
     config.general.plans_dir = plans;
-    config.general.folios_dir = folios;
     config.general.parts_dir = parts;
     config.general.store_dir = store;
     config.general.source_dir = sources;
@@ -110,19 +109,19 @@ fn folio_req(path: PathBuf, dry_run: bool, force: bool) -> LaunchRequest {
     }
 }
 
+/// Folios directory of the test plan repository.
+fn folios_of(config: &GlobalConfig) -> PathBuf {
+    config.general.plans_dir.join("folios")
+}
+
 fn targets_req(
     plans_dir: Option<PathBuf>,
-    folios_dir: Option<PathBuf>,
     targets: Vec<String>,
     dry_run: bool,
     force: bool,
 ) -> LaunchRequest {
     LaunchRequest {
-        source: LaunchSource::Targets {
-            plans_dir,
-            folios_dir,
-            targets,
-        },
+        source: LaunchSource::Targets { plans_dir, targets },
         dry_run,
         force,
         fresh: false,
@@ -144,7 +143,7 @@ async fn refuses_root_slash() {
     let root_dir = PathBuf::from("/");
 
     let err = launch::execute_launch(
-        targets_req(None, None, vec!["x".into()], false, false),
+        targets_req(None, vec!["x".into()], false, false),
         &config,
         &db_path,
         &root_dir,
@@ -229,16 +228,20 @@ async fn launches_folio() {
     assert!(root_dir.join("usr/share/simple-a").exists());
     assert!(
         root_dir
-            .join("var/lib/wright/plans/simple-a/plan.toml")
+            .join("var/lib/wright/repo/plans/si/simple-a/plan.toml")
             .exists()
     );
 
     let cfg = fs::read_to_string(root_dir.join("etc/wright/wright.toml")).unwrap();
-    assert!(cfg.contains("plans_dir     = \"/var/lib/wright/plans\""));
+    assert!(cfg.contains("plans_dir     = \"/var/lib/wright/repo\""));
     assert!(cfg.contains("store_dir     = \"/var/lib/wright/store\""));
     assert!(cfg.contains("source_dir    = \"/var/lib/wright/sources\""));
 
-    assert!(root_dir.join("var/lib/wright/folios/test.toml").exists());
+    assert!(
+        root_dir
+            .join("var/lib/wright/repo/folios/test.toml")
+            .exists()
+    );
 }
 
 #[tokio::test]
@@ -267,7 +270,6 @@ async fn no_cache_launch_purges_only_the_target_root() {
         LaunchRequest {
             source: LaunchSource::Targets {
                 plans_dir: None,
-                folios_dir: None,
                 targets: vec!["simple-nc".to_string()],
             },
             dry_run: false,
@@ -310,7 +312,6 @@ async fn launches_plans_mode() {
     launch::execute_launch(
         targets_req(
             Some(config.general.plans_dir.clone()),
-            None,
             vec!["simple-c".into()],
             false,
             false,
@@ -327,21 +328,21 @@ async fn launches_plans_mode() {
     assert!(root_dir.join("usr/share/simple-c").exists());
     assert!(
         root_dir
-            .join("var/lib/wright/plans/simple-c/plan.toml")
+            .join("var/lib/wright/repo/plans/si/simple-c/plan.toml")
             .exists()
     );
 }
 
 #[tokio::test]
-async fn resolves_folio_from_configured_folios_dir() {
-    // `@core` resolves from the configured `folios_dir` — a peer of
-    // `plans_dir`, never nested inside it.
+async fn resolves_folio_from_plan_repository() {
+    // `@core` resolves from `<plans_dir>/folios/core.toml` (ADR-0067) and is
+    // mirrored into the target repository.
     let temp = tempfile::tempdir().unwrap();
     let config = test_config(temp.path());
 
     write_plan(&config.general.plans_dir, "plan-x");
     fs::write(
-        config.general.folios_dir.join("core.toml"),
+        folios_of(&config).join("core.toml"),
         folio_content("core", "1", &["plan-x"], &FolioOpts::default()),
     )
     .unwrap();
@@ -350,7 +351,7 @@ async fn resolves_folio_from_configured_folios_dir() {
     let db_path = temp.path().join("target-db.db");
 
     launch::execute_launch(
-        targets_req(None, None, vec!["@core".into()], false, false),
+        targets_req(None, vec!["@core".into()], false, false),
         &config,
         &db_path,
         &root_dir,
@@ -361,22 +362,32 @@ async fn resolves_folio_from_configured_folios_dir() {
     .unwrap();
 
     assert!(root_dir.join("usr/share/plan-x").exists());
-    assert!(root_dir.join("var/lib/wright/folios/core.toml").exists());
+    assert!(
+        root_dir
+            .join("var/lib/wright/repo/folios/core.toml")
+            .exists()
+    );
 }
 
 #[tokio::test]
-async fn resolves_folio_from_cli_override() {
-    // `--folios <DIR>` overrides folios_dir for one-off launches.
+async fn plans_override_repository_takes_folio_precedence() {
+    // `--plans <DIR>` names a repository searched first: its folio shadows
+    // the configured repository's folio of the same name.
     let temp = tempfile::tempdir().unwrap();
     let config = test_config(temp.path());
-
-    write_plan(&config.general.plans_dir, "plan-y");
-
-    let adhoc_folios = temp.path().join("adhoc-folios");
-    fs::create_dir_all(&adhoc_folios).unwrap();
+    write_plan(&config.general.plans_dir, "plan-host");
     fs::write(
-        adhoc_folios.join("core.toml"),
-        folio_content("core", "1", &["plan-y"], &FolioOpts::default()),
+        folios_of(&config).join("core.toml"),
+        folio_content("core", "1", &["plan-host"], &FolioOpts::default()),
+    )
+    .unwrap();
+
+    let adhoc = temp.path().join("adhoc-repo");
+    write_plan(&adhoc, "plan-y");
+    fs::create_dir_all(adhoc.join("folios")).unwrap();
+    fs::write(
+        adhoc.join("folios/core.toml"),
+        folio_content("core", "2", &["plan-y"], &FolioOpts::default()),
     )
     .unwrap();
 
@@ -384,7 +395,7 @@ async fn resolves_folio_from_cli_override() {
     let db_path = temp.path().join("target-db.db");
 
     launch::execute_launch(
-        targets_req(None, Some(adhoc_folios), vec!["@core".into()], false, false),
+        targets_req(Some(adhoc), vec!["@core".into()], false, false),
         &config,
         &db_path,
         &root_dir,
@@ -395,7 +406,10 @@ async fn resolves_folio_from_cli_override() {
     .unwrap();
 
     assert!(root_dir.join("usr/share/plan-y").exists());
-    assert!(root_dir.join("var/lib/wright/folios/core.toml").exists());
+    assert!(!root_dir.join("usr/share/plan-host").exists());
+    let mirrored =
+        fs::read_to_string(root_dir.join("var/lib/wright/repo/folios/core.toml")).unwrap();
+    assert!(mirrored.contains("plan-y"), "the winning folio is mirrored");
 }
 
 #[tokio::test]
@@ -541,7 +555,7 @@ async fn empty_targets_error() {
     let db_path = temp.path().join("target-db.db");
 
     let err = launch::execute_launch(
-        targets_req(None, None, vec![], false, false),
+        targets_req(None, vec![], false, false),
         &config,
         &db_path,
         &root_dir,
@@ -622,8 +636,7 @@ async fn creates_target_skeleton() {
         "var/lib/wright/store",
         "var/lib/wright/staging",
         "var/lib/wright/locks",
-        "var/lib/wright/plans",
-        "var/lib/wright/folios",
+        "var/lib/wright/repo",
         "var/lib/wright/sources",
         "var/log/wright",
         "var/tmp/wright",
@@ -773,11 +786,7 @@ async fn target_wright_toml_loads_clean() {
     let loaded = GlobalConfig::load(Some(&target_config)).unwrap();
     assert_eq!(
         loaded.general.plans_dir,
-        PathBuf::from("/var/lib/wright/plans")
-    );
-    assert_eq!(
-        loaded.general.folios_dir,
-        PathBuf::from("/var/lib/wright/folios")
+        PathBuf::from("/var/lib/wright/repo")
     );
     assert_eq!(
         loaded.general.parts_dir,
@@ -913,7 +922,6 @@ fn dry_run_through_cli_does_not_create_target_or_host_database() {
             r#"[general]
 arch = "x86_64"
 plans_dir = "{}"
-folios_dir = "{}"
 parts_dir = "{}"
 store_dir = "{}"
 source_dir = "{}"
@@ -927,7 +935,6 @@ forge_dir = "{}"
 default_isolation = "none"
 "#,
             plans.display(),
-            temp.path().join("folios").display(),
             parts.display(),
             store.display(),
             sources.display(),
@@ -939,7 +946,6 @@ default_isolation = "none"
         ),
     )
     .unwrap();
-    fs::create_dir_all(temp.path().join("folios")).unwrap();
 
     let root = temp.path().join("target");
     let output = Command::new(env!("CARGO_BIN_EXE_wright"))
@@ -1311,7 +1317,11 @@ async fn target_plan_and_folio_mirror_prunes_stale_sources() {
     )
     .await
     .unwrap();
-    assert!(root_dir.join("var/lib/wright/folios/first.toml").exists());
+    assert!(
+        root_dir
+            .join("var/lib/wright/repo/folios/first.toml")
+            .exists()
+    );
 
     // Remove mirror-a's source and launch a second folio. The target mirror
     // must drop the stale plan source and stale folio file.
@@ -1333,8 +1343,24 @@ async fn target_plan_and_folio_mirror_prunes_stale_sources() {
     .await
     .unwrap();
 
-    assert!(!root_dir.join("var/lib/wright/plans/mirror-a").exists());
-    assert!(root_dir.join("var/lib/wright/plans/mirror-b").exists());
-    assert!(!root_dir.join("var/lib/wright/folios/first.toml").exists());
-    assert!(root_dir.join("var/lib/wright/folios/second.toml").exists());
+    assert!(
+        !root_dir
+            .join("var/lib/wright/repo/plans/mi/mirror-a")
+            .exists()
+    );
+    assert!(
+        root_dir
+            .join("var/lib/wright/repo/plans/mi/mirror-b")
+            .exists()
+    );
+    assert!(
+        !root_dir
+            .join("var/lib/wright/repo/folios/first.toml")
+            .exists()
+    );
+    assert!(
+        root_dir
+            .join("var/lib/wright/repo/folios/second.toml")
+            .exists()
+    );
 }

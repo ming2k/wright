@@ -46,19 +46,21 @@ post-launch hooks.  This is the recommended path: one file fully describes the
 target system.
 
 ```bash
-wright launch --root /mnt/new --folio ./folios/core.toml
+wright launch --root /mnt/new --folio ./core.toml
 ```
 
-### Target mode (`--plans`, `--folios`, or positional targets)
+### Target mode (`--plans` or positional targets)
 
-Plan names are resolved from plan search directories. `@folio` references are
-resolved independently from folio search directories. This is the path for
-experimentation and ad-hoc target roots.
+Plan names and `@folio` references both resolve from the plan repositories:
+`--plans <DIR>` first, then `plans_dir` and `extra_plans_dirs`. Folios come
+from each repository's `folios/`
+([ADR-0067](../adr/0067-folios-live-in-plan-repositories.md)). This is the
+path for experimentation and ad-hoc target roots.
 
 ```bash
-wright launch --root /mnt/new --plans ./plans bash coreutils glibc
-wright launch --root /mnt/new --plans ./plans --folios ./folios @core @desktop
-wright launch --root /mnt/new @core # uses default plans_dir and folios_dir
+wright launch --root /mnt/new --plans ./repo bash coreutils glibc
+wright launch --root /mnt/new --plans ./repo @core @desktop
+wright launch --root /mnt/new @core # uses plans_dir and extra_plans_dirs
 ```
 
 ### What happens step by step

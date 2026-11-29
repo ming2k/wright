@@ -9,6 +9,8 @@ mod convert;
 mod parse;
 mod validate;
 
+pub use validate::{MAX_NAME_LEN, is_valid_name};
+
 // ---------------------------------------------------------------------------
 // Fabricate output types
 // ---------------------------------------------------------------------------
@@ -258,6 +260,13 @@ pub struct PlanMetadata {
     pub abi_epoch: Option<u32>,
     #[serde(default)]
     pub abi_stability: AbiStability,
+    /// Dependency tier, checked against the repository's `[tiers]` policy
+    /// by `wright lint` (ADR-0066).
+    #[serde(default)]
+    pub tier: Option<String>,
+    /// Free-form classification tags; no effect on identity or layout.
+    #[serde(default)]
+    pub tags: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default)]

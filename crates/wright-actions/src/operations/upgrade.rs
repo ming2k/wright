@@ -250,7 +250,7 @@ async fn validate_upgrade_targets(
     let index = PlanIndex::discover(&plan_dirs)?;
 
     for target in targets {
-        let plan_path = match index.path_for(target) {
+        let plan_path = match index.path_for(target)? {
             Some(p) => p,
             None => {
                 return Err(WrightError::ValidationError(format!(
@@ -259,7 +259,7 @@ async fn validate_upgrade_targets(
             }
         };
 
-        let manifest = match PlanManifest::from_file(plan_path) {
+        let manifest = match PlanManifest::from_file(&plan_path) {
             Ok(m) => m,
             Err(e) => {
                 return Err(WrightError::context(
@@ -296,7 +296,7 @@ async fn filter_outdated_targets(
 
     let mut outdated = Vec::new();
     for target in targets {
-        let plan_path = match index.path_for(target) {
+        let plan_path = match index.path_for(target)? {
             Some(p) => p,
             None => {
                 return Err(WrightError::ValidationError(format!(
@@ -305,7 +305,7 @@ async fn filter_outdated_targets(
             }
         };
 
-        let manifest = match PlanManifest::from_file(plan_path) {
+        let manifest = match PlanManifest::from_file(&plan_path) {
             Ok(m) => m,
             Err(_) => continue,
         };
@@ -355,7 +355,7 @@ async fn all_installed_plans(config: &GlobalConfig, db_path: &Path) -> Result<Ve
 
     let mut names = Vec::new();
     for plan in plans {
-        if index.path_for(&plan.name).is_some() {
+        if index.path_for(&plan.name)?.is_some() {
             names.push(plan.name);
         } else {
             tracing::warn!(
@@ -385,11 +385,11 @@ async fn find_outdated_plans(config: &GlobalConfig, db_path: &Path) -> Result<Ve
 
     let mut outdated = Vec::new();
     for plan in plans {
-        let Some(plan_path) = index.path_for(&plan.name) else {
+        let Some(plan_path) = index.path_for(&plan.name)? else {
             continue; // no local plan for this installed plan
         };
 
-        let manifest = match PlanManifest::from_file(plan_path) {
+        let manifest = match PlanManifest::from_file(&plan_path) {
             Ok(m) => m,
             Err(_) => continue,
         };

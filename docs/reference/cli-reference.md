@@ -498,7 +498,24 @@ wright package hello --print-parts
 
 Validate plan syntax, dependency reference format, local plan and output
 references, and dependency graph cycles. When no targets are specified,
-lints all plans found under `plans_dir`.
+lints every plan in the index (`plans_dir` and `extra_plans_dirs`).
+
+Lint also checks repository structure and tier policy
+([ADR-0066](../adr/0066-scalable-plan-repository-architecture.md); see
+[Plan Repositories](plan-manifest.md#plan-repositories)):
+
+| Code | Level | Check |
+|------|-------|-------|
+| `L005` | warning (`scan`) / error (`sharded-v1`) | Plan directory name differs from the plan `name` |
+| `L006` | error | `plan.toml` in a `sharded-v1` root outside `plans/<shard>/<name>/plan.toml` |
+| `L007` | warning / error | Tier policy: missing `tier` (warning), tier not defined in `repo.toml` (error), dependency on a tier the plan's tier may not depend on (error) |
+| `L008` | warning | A plan or folio in a higher-precedence root shadows one in a lower root |
+| `L009` | error | A `plan.toml` whose `name` cannot be read |
+| `L010` | error | An entry in a repository's `folios/` that is not a `<name>.toml` folio file |
+| `L011` | error | A folio that does not parse, declares a different `name` than its file, or lists a plan missing from the index ([ADR-0067](../adr/0067-folios-live-in-plan-repositories.md)) |
+
+Repository structure checks (`L006`, `L008`–`L011`) cover every root,
+whatever targets are given.
 
 Dependency references are checked against the plan index: referencing a
 plan missing from the index is a warning (acceptable only when the target
@@ -523,7 +540,7 @@ infrastructure: directory skeleton, synced plans and folios, a minimal
 root converges drift rather than erroring.
 
 ```bash
-wright launch --root /mnt/new --folio ./folios/core.toml
+wright launch --root /mnt/new --folio ./core.toml
 wright launch --root /mnt/new --plans ./plans bash coreutils glibc
 wright launch --root /mnt/new --plans ./plans @core
 wright launch --root /mnt/new --plans ./plans --no-cache glibc
@@ -533,8 +550,7 @@ wright launch --root /mnt/new --plans ./plans --no-cache glibc
 |------|-------------|
 | `--root <DIR>` | Required. The target root to fill. Must be a mount point unless `--allow-directory` is given. |
 | `--folio <FILE>` | Path to a single folio manifest naming the plans to forge and deploy. Mutually exclusive with positional targets. |
-| `--plans <DIR>` | Source path: take plans from this directory. Positional arguments are plan names or `@folio` references. |
-| `--folios <DIR>` | Source path: resolve `@folio` references from this directory. |
+| `--plans <DIR>` | Plan repository searched before `plans_dir` and `extra_plans_dirs`, for its plans and its `folios/`. Positional arguments are plan names or `@folio` references. |
 | `-n`, `--dry-run` | Print deploy order, hooks, and boot contract without creating the target root or any database. |
 | `-f`, `--force` | Reforge and redeploy parts that are already present in the target, and replay completed hooks. |
 | `-c`, `--fresh` | Wipe forge workspaces before building plans that need forging; does not redeploy parts already present. |

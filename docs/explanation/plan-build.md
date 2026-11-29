@@ -76,14 +76,25 @@ Resolution is the first step of a delivery. It encompasses plan discovery, targe
 
 ### Plan Discovery
 
-A plan begins as a `plan.toml` file somewhere in the plan search path. The
-primary `plans_dir` defaults to `/var/lib/wright/plans`. When a command such as
-`wright install`, `wright build`, or `wright package` runs, the first step is
-discovery.
+A plan begins as a `plan.toml` file in one of the plan roots: the primary
+`plans_dir` (default `/var/lib/wright/repo`), then each `extra_plans_dirs`
+entry in configured order. When a command such as `wright install`,
+`wright build`, or `wright package` runs, the first step is discovery.
 
-`PlanIndex::discover` (`src/plan/discovery.rs`) walks every directory in the search path and collects every `plan.toml` it finds. It does **not** fully parse these files at this stage. Instead, it performs a lightweight extraction of only the `name` field from each TOML file to build a `name → path` map. Full parsing is deferred until the plan is actually needed.
+`PlanIndex::discover` (`crates/wright-plan/src/discovery.rs`) opens each root
+and reads its optional `repo.toml`
+([ADR-0066](../adr/0066-scalable-plan-repository-architecture.md)):
 
-This lazy indexing is important for performance: a tree with hundreds of plans pays the parsing cost only for the plans that participate in the current command.
+- A `sharded-v1` root is never walked to find one plan. The plan named `zlib`
+  can only be at `plans/zl/zlib/plan.toml`, so a lookup is a single `stat`.
+- A `scan` root (the default) is walked once, reading only the `name` field of
+  each `plan.toml`. Two files declaring the same name in one root are an error.
+
+A name found in several roots resolves to the earliest root; the later copies
+are shadowed. Full manifest parsing is deferred until a plan participates in
+the command, and the complete catalog of every root is built only for bulk
+operations such as `wright lint` and `wright graph`. A command that touches a
+handful of plans in a repository of thousands pays for a handful.
 
 ### Target Resolution
 

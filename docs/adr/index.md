@@ -67,3 +67,5 @@
 | [ADR-0063](0063-bare-name-containment-resolution.md) | Bare names that name a plan's own output resolve to the plan | Accepted |
 | [ADR-0064](0064-system-closure-boot-contract-and-image-output.md) | System closure: rooted target state, boot contracts, and image output | Accepted |
 | [ADR-0065](0065-strict-install-upgrade-boundary-and-rdeps-opt-out.md) | Strict command boundary between `install` and `upgrade`, and explicit `--no-rdeps` | Accepted |
+| [ADR-0066](0066-scalable-plan-repository-architecture.md) | Scalable plan repository architecture (flat identity, sharded layout, and tier policy) | Accepted |
+| [ADR-0067](0067-folios-live-in-plan-repositories.md) | Folios live in plan repositories | Accepted |

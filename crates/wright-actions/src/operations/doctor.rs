@@ -221,10 +221,15 @@ async fn check_plan_drift(db: &ReadOnlyDb, config: &GlobalConfig) -> Result<usiz
         let Some(ref recorded) = plan.plan_checksum else {
             continue;
         };
-        let Some(path) = index.path_for(&plan.name) else {
-            continue;
+        let path = match index.path_for(&plan.name) {
+            Ok(Some(path)) => path,
+            Ok(None) => continue,
+            Err(e) => {
+                crate::cli_warn!("skipping plan drift check for {}: {}", plan.name, e);
+                continue;
+            }
         };
-        match crate::util::checksum::sha256_file(path) {
+        match crate::util::checksum::sha256_file(&path) {
             Ok(current) if &current != recorded => {
                 let detail = format!(
                     "{} (installed from {}…, source now {}…)",
@@ -232,7 +237,7 @@ async fn check_plan_drift(db: &ReadOnlyDb, config: &GlobalConfig) -> Result<usiz
                     &recorded[..12.min(recorded.len())],
                     &current[..12]
                 );
-                let diff = plan_drift_diff(&ledger_dir, &plan.name, recorded, path);
+                let diff = plan_drift_diff(&ledger_dir, &plan.name, recorded, &path);
                 drifted.push((detail, diff));
                 continue;
             }
@@ -245,7 +250,7 @@ async fn check_plan_drift(db: &ReadOnlyDb, config: &GlobalConfig) -> Result<usiz
 
         // plan.toml is unchanged; check the plan's other inputs.
         if let Some(recorded_sources) = &plan.source_checksums
-            && let Ok(manifest) = wright_plan::manifest::PlanManifest::from_file(path)
+            && let Ok(manifest) = wright_plan::manifest::PlanManifest::from_file(&path)
             && let Ok(current_sources) = super::plan_drift::current_source_provenance(&manifest)
             && super::plan_drift::source_provenance_drifted(recorded_sources, &current_sources)
                 == Some(true)

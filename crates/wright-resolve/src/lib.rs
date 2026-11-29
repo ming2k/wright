@@ -45,7 +45,7 @@ mod resolver;
 
 pub(crate) use ResolveError as WrightError;
 pub use error::{ResolveError, Result, ResultExt};
-pub use resolver::{plan_search_dirs, resolve_targets, setup_part_store};
+pub use resolver::{folio_search_dirs, plan_search_dirs, resolve_targets, setup_part_store};
 pub use wright_config::GlobalConfig;
 
 use std::collections::{HashMap, HashSet};
@@ -747,16 +747,28 @@ pub fn describe_batch_actions(
     actions.join(", ")
 }
 
-pub fn lint_dependency_graph_for_targets(config: &GlobalConfig, targets: &[String]) -> Result<()> {
+/// Lint `targets` (every indexed plan when empty) and return how many plans
+/// were linted. Fails when any error-level diagnostic is reported.
+pub fn lint_dependency_graph_for_targets(
+    config: &GlobalConfig,
+    targets: &[String],
+) -> Result<usize> {
     let plan_dirs = plan_search_dirs(config);
     let index = wright_plan::discovery::PlanIndex::discover(&plan_dirs)?;
-    let plans_to_build = resolve_targets(targets, &index, &plan_dirs)?;
+    let plans_to_lint: HashSet<PathBuf> = if targets.is_empty() {
+        index.catalog()?.paths().map(Path::to_path_buf).collect()
+    } else {
+        resolve_targets(targets, &index, &plan_dirs)?
+    };
 
-    if plans_to_build.is_empty() {
-        return Ok(());
+    let mut repository = wright_plan::lint_repository(&index)?;
+    repository.extend(folio_diagnostics(&index)?);
+    let mut errors = report_diagnostics("Repository Structure Report", &repository);
+    errors += lint_static_plan_diagnostics(&index, &plans_to_lint)?;
+
+    if plans_to_lint.is_empty() {
+        return finish_lint(errors, 0);
     }
-
-    lint_static_plan_diagnostics(&plans_to_build);
 
     // Cross-plan naming collisions and dependency-reference integrity
     // (docs/reference/plan-manifest.md promises these checks). Warnings are
@@ -764,7 +776,7 @@ pub fn lint_dependency_graph_for_targets(config: &GlobalConfig, targets: &[Strin
     // not declare is an error.
     let mut ref_warnings = Vec::new();
     let mut ref_errors = Vec::new();
-    for path in &plans_to_build {
+    for path in &plans_to_lint {
         if let Ok(manifest) = wright_plan::PlanManifest::from_file(path) {
             dep_reference_diagnostics(
                 &manifest.metadata.name,
@@ -772,7 +784,7 @@ pub fn lint_dependency_graph_for_targets(config: &GlobalConfig, targets: &[Strin
                 &index,
                 &mut ref_warnings,
                 &mut ref_errors,
-            );
+            )?;
         }
     }
     let mut warnings = namespace_collision_warnings(&index);
@@ -787,15 +799,13 @@ pub fn lint_dependency_graph_for_targets(config: &GlobalConfig, targets: &[Strin
     for error in &ref_errors {
         crate::outln!("  [error] {}", error);
     }
-    if !ref_errors.is_empty() {
-        return Err(WrightError::ValidationError(format!(
-            "lint found {} dependency reference error(s)",
-            ref_errors.len()
-        )));
+    errors += ref_errors.len();
+    if errors > 0 {
+        return finish_lint(errors, plans_to_lint.len());
     }
 
     let graph = graph::build_dep_map(
-        &plans_to_build,
+        &plans_to_lint,
         false,
         false,
         HashMap::new(),
@@ -803,7 +813,87 @@ pub fn lint_dependency_graph_for_targets(config: &GlobalConfig, targets: &[Strin
         DepDomain::ALL,
     )?;
 
-    lint_dependency_graph(&graph)
+    lint_dependency_graph(&graph)?;
+    Ok(plans_to_lint.len())
+}
+
+/// L011: every active folio must parse, declare its own file name, and list
+/// only plans in the index (ADR-0067).
+fn folio_diagnostics(
+    index: &wright_plan::discovery::PlanIndex,
+) -> Result<Vec<wright_plan::LintDiagnostic>> {
+    use wright_plan::{LintDiagnostic, LintLevel};
+    let error = |message: String, help: &str| LintDiagnostic {
+        code: "L011",
+        level: LintLevel::Error,
+        message,
+        help: Some(help.to_string()),
+    };
+
+    let mut diagnostics = Vec::new();
+    for folio in index.catalog()?.folios() {
+        let manifest = match wright_part::folio::FolioManifest::load(&folio.path) {
+            Ok(manifest) => manifest,
+            Err(e) => {
+                diagnostics.push(error(
+                    format!("folio '@{}': {e}", folio.name),
+                    "fix the folio manifest",
+                ));
+                continue;
+            }
+        };
+        if manifest.folio.name != folio.name {
+            diagnostics.push(error(
+                format!(
+                    "folio {} declares name '{}'",
+                    folio.path.display(),
+                    manifest.folio.name
+                ),
+                &format!("set `name = \"{}\"` or rename the file", folio.name),
+            ));
+        }
+        for plan in &manifest.folio.plans {
+            if index.entry_for(plan)?.is_none() {
+                diagnostics.push(error(
+                    format!(
+                        "folio '@{}' lists '{plan}', which is not a plan in the index",
+                        folio.name
+                    ),
+                    "fix the plan name or add the plan to a plan root",
+                ));
+            }
+        }
+    }
+    Ok(diagnostics)
+}
+
+fn finish_lint(errors: usize, linted: usize) -> Result<usize> {
+    if errors > 0 {
+        return Err(WrightError::ValidationError(format!(
+            "lint found {errors} error(s)"
+        )));
+    }
+    Ok(linted)
+}
+
+/// Print a titled block of diagnostics; returns the number of errors.
+fn report_diagnostics(title: &str, diagnostics: &[wright_plan::LintDiagnostic]) -> usize {
+    if diagnostics.is_empty() {
+        return 0;
+    }
+    let mut sorted: Vec<_> = diagnostics.iter().collect();
+    sorted.sort_by(|a, b| (a.level, a.code, &a.message).cmp(&(b.level, b.code, &b.message)));
+    crate::outln!("\n{}", title);
+    for diag in sorted {
+        crate::outln!("  [{}] {}: {}", diag.code, diag.level, diag.message);
+        if let Some(ref help) = diag.help {
+            crate::outln!("    help  {}", help);
+        }
+    }
+    diagnostics
+        .iter()
+        .filter(|d| d.level == wright_plan::LintLevel::Error)
+        .count()
 }
 
 /// Output names declared by a manifest: the `[[output]]` names in
@@ -832,7 +922,7 @@ fn dep_reference_diagnostics(
     index: &wright_plan::discovery::PlanIndex,
     warnings: &mut Vec<String>,
     errors: &mut Vec<String>,
-) {
+) -> Result<()> {
     let dep_fields = [
         ("build_deps", &manifest.build_deps),
         ("link_deps", &manifest.link_deps),
@@ -847,7 +937,7 @@ fn dep_reference_diagnostics(
             let dep_ref = version::parse_dep_ref(&dep_name);
             let plan_name = dep_ref.plan();
 
-            let Some(dep_path) = index.path_for(plan_name) else {
+            let Some(dep_entry) = index.resolve_dependency(&dep_ref)? else {
                 warnings.push(format!(
                     "plan '{}' {}: referenced plan '{}' is not in the plan index \
                      (only acceptable if externally provided at deploy time)",
@@ -857,7 +947,7 @@ fn dep_reference_diagnostics(
             };
 
             if let Some(output) = dep_ref.output() {
-                let declares = wright_plan::PlanManifest::from_file(dep_path)
+                let declares = wright_plan::PlanManifest::from_file(&dep_entry.path)
                     .map(|m| manifest_output_names(&m))
                     .unwrap_or_default();
                 if !declares.is_empty() && !declares.iter().any(|n| n == output) {
@@ -873,6 +963,7 @@ fn dep_reference_diagnostics(
             }
         }
     }
+    Ok(())
 }
 
 /// Warn about cross-plan name collisions in the index: an output shadowing
@@ -921,29 +1012,40 @@ fn namespace_collision_warnings(index: &wright_plan::discovery::PlanIndex) -> Ve
     warnings
 }
 
-fn lint_static_plan_diagnostics(plans: &std::collections::HashSet<std::path::PathBuf>) {
-    let mut total_warnings = 0;
-    for path in plans {
-        if let Ok(manifest) = wright_plan::PlanManifest::from_file(path) {
-            let diagnostics = wright_plan::lint_manifest(&manifest);
-            if !diagnostics.is_empty() {
-                crate::outln!("\nPlan Style & Best Practice Report: {}", path.display());
-                for diag in &diagnostics {
-                    total_warnings += 1;
-                    crate::outln!("  [{}] {}: {}", diag.code, diag.level, diag.message);
-                    if let Some(ref help) = diag.help {
-                        crate::outln!("    help  {}", help);
-                    }
-                }
+/// Per-plan diagnostics: style ([`wright_plan::lint_manifest`]) for every
+/// target, plus placement and tier policy ([`wright_plan::lint_plan`]) for
+/// targets that are the active indexed copy of their plan. Returns the
+/// number of errors, counting plans that fail to parse.
+fn lint_static_plan_diagnostics(
+    index: &wright_plan::discovery::PlanIndex,
+    plans: &HashSet<PathBuf>,
+) -> Result<usize> {
+    let mut sorted: Vec<&PathBuf> = plans.iter().collect();
+    sorted.sort();
+    let mut errors = 0;
+    for path in sorted {
+        let manifest = match wright_plan::PlanManifest::from_file(path) {
+            Ok(manifest) => manifest,
+            Err(e) => {
+                crate::outln!("\nPlan Report: {}", path.display());
+                crate::outln!("  [error] failed to parse: {}", e);
+                errors += 1;
+                continue;
             }
-        }
+        };
+        let diagnostics = match index.entry_for(&manifest.metadata.name)? {
+            Some(entry) if same_file(&entry.path, path) => {
+                wright_plan::lint_plan(index, &entry, &manifest)?
+            }
+            _ => wright_plan::lint_manifest(&manifest),
+        };
+        errors += report_diagnostics(&format!("Plan Report: {}", path.display()), &diagnostics);
     }
-    if total_warnings > 0 {
-        crate::outln!(
-            "\nTotal style diagnostics: {} warning(s) found.",
-            total_warnings
-        );
-    }
+    Ok(errors)
+}
+
+fn same_file(a: &Path, b: &Path) -> bool {
+    a == b || matches!((a.canonicalize(), b.canonicalize()), (Ok(x), Ok(y)) if x == y)
 }
 
 fn lint_dependency_graph(graph: &bootstrap::PlanGraph) -> Result<()> {
@@ -1059,7 +1161,7 @@ mod tests {
         let index = lint_index(&plans_dir);
         let manifest = PlanManifest::from_file(&c_path).unwrap();
         let (mut warnings, mut errors) = (Vec::new(), Vec::new());
-        dep_reference_diagnostics("c", &manifest, &index, &mut warnings, &mut errors);
+        dep_reference_diagnostics("c", &manifest, &index, &mut warnings, &mut errors).unwrap();
 
         assert_eq!(warnings.len(), 1);
         assert!(warnings[0].contains("nope"), "{:?}", warnings);
@@ -1105,5 +1207,38 @@ mod tests {
             "no warnings for the coincide case: {:?}",
             warnings
         );
+    }
+
+    #[test]
+    fn folio_diagnostics_check_name_parse_and_plan_references() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("repo");
+        write_plan(&root, "glibc", "");
+        let folios = root.join("folios");
+        std::fs::create_dir_all(&folios).unwrap();
+        std::fs::write(
+            folios.join("base.toml"),
+            "[folio]\nname = \"base\"\nversion = \"1\"\nplans = [\"glibc\", \"ghost\"]\n",
+        )
+        .unwrap();
+        std::fs::write(
+            folios.join("renamed.toml"),
+            "[folio]\nname = \"other\"\nversion = \"1\"\nplans = [\"glibc\"]\n",
+        )
+        .unwrap();
+        std::fs::write(folios.join("broken.toml"), "[folio]\nname = \"broken\"\n").unwrap();
+        std::fs::write(
+            folios.join("clean.toml"),
+            "[folio]\nname = \"clean\"\nversion = \"1\"\nplans = [\"glibc\"]\n",
+        )
+        .unwrap();
+
+        let diagnostics = folio_diagnostics(&lint_index(&root)).unwrap();
+        let messages: Vec<_> = diagnostics.iter().map(|d| d.message.as_str()).collect();
+        assert_eq!(diagnostics.len(), 3, "{messages:?}");
+        assert!(diagnostics.iter().all(|d| d.code == "L011"));
+        assert!(messages.iter().any(|m| m.contains("'@base' lists 'ghost'")));
+        assert!(messages.iter().any(|m| m.contains("declares name 'other'")));
+        assert!(messages.iter().any(|m| m.starts_with("folio '@broken'")));
     }
 }

@@ -1055,7 +1055,6 @@ source_dir = "{}"
 db_path = "{}"
 logs_dir = "{}"
 executors_dir = "/etc/wright/executors"
-assemblies_dir = "{}"
 
 [build]
 forge_dir = "{}"
@@ -1071,7 +1070,6 @@ retry_count = 3
             cache_dir.display(),
             db_dir.join("wright.db").display(),
             logs_dir.display(),
-            root.path().join("assemblies").display(),
             forge_dir.display(),
         ),
     )
@@ -1265,7 +1263,6 @@ source_dir = "{}"
 db_path = "{}"
 logs_dir = "{}"
 executors_dir = "/etc/wright/executors"
-assemblies_dir = "{}"
 
 [build]
 forge_dir = "{}"
@@ -1281,7 +1278,6 @@ retry_count = 3
             cache_dir.display(),
             db_dir.join("wright.db").display(),
             logs_dir.display(),
-            root.path().join("assemblies").display(),
             forge_dir.display(),
         ),
     )
@@ -1407,7 +1403,6 @@ source_dir = "{}"
 db_path = "{}"
 logs_dir = "{}"
 executors_dir = "/etc/wright/executors"
-assemblies_dir = "{}"
 
 [build]
 forge_dir = "{}"
@@ -1423,7 +1418,6 @@ retry_count = 3
             source_dir.display(),
             state_dir.join("wright.db").display(),
             logs_dir.display(),
-            root.path().join("assemblies").display(),
             forge_dir.display(),
         ),
     )

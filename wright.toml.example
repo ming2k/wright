@@ -4,12 +4,11 @@
 #   1. /etc/wright/wright.toml          (system-wide)
 #   2. $XDG_CONFIG_HOME/wright/wright.toml (per-user, non-root only)
 #   3. ./wright.toml                     (project-local)
-#   4. WRIGHT_* environment variables
+#   4. WRIGHT_<SECTION>__<KEY> environment variables (e.g. WRIGHT_GENERAL__PLANS_DIR)
 
 [general]
 arch          = "x86_64"
-plans_dir     = "/var/lib/wright/plans"
-folios_dir    = "/var/lib/wright/folios"
+plans_dir     = "/var/lib/wright/repo"
 parts_dir     = "/var/lib/wright/parts"
 store_dir     = "/var/lib/wright/store"
 source_dir    = "/var/lib/wright/sources"

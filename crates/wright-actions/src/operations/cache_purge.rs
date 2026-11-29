@@ -495,10 +495,10 @@ pub(crate) fn keep_entries_for_names(
     let index = wright_plan::discovery::PlanIndex::discover(&plan_dirs)?;
     let mut entries = Vec::new();
     for name in names {
-        let Some(path) = index.path_for(name) else {
+        let Some(path) = index.path_for(name)? else {
             continue;
         };
-        let manifest = PlanManifest::from_file(path).map_err(|error| {
+        let manifest = PlanManifest::from_file(&path).map_err(|error| {
             WrightError::context(format!("read plan {}", path.display()), error)
         })?;
         entries.extend(pinned_cache_entries(config, &manifest));

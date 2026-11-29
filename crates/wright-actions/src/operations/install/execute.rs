@@ -242,7 +242,7 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
 
     let resolve_step = timing.step("resolve");
 
-    let folio_dirs = [config.general.folios_dir.clone()];
+    let folio_dirs = crate::resolve::folio_search_dirs(config);
     let expansion = folio::expand(&targets, &folio_dirs)?;
 
     if expansion.plans.is_empty() {

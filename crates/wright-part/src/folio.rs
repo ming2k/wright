@@ -4,6 +4,9 @@
 //! the target system, and optional post-launch hooks.  `wright launch`
 //! reads a folio, resolves the named plans, builds them, and installs the
 //! outputs into a target root.
+//!
+//! Folios live in plan roots at `<root>/folios/<name>.toml` and resolve with
+//! the same precedence as plans: the first root that has one wins (ADR-0067).
 
 use std::path::{Path, PathBuf};
 
@@ -250,18 +253,27 @@ impl FolioManifest {
     }
 }
 
-/// Locate a folio manifest by bare name across the given search dirs.
+/// Whether `name` is a valid folio name: the flat plan-name rule
+/// (`[a-z0-9][a-z0-9._+-]*`). Checked before a name is joined into a path.
+pub fn is_valid_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars
+        .next()
+        .is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || "._+-".contains(c))
+}
+
+/// Locate a folio manifest by name across ordered search dirs.
 ///
-/// Returns the first `<dir>/<name>.toml` that exists.  Search order matches
-/// the order of `dirs`.
+/// Returns the first `<dir>/<name>.toml` that exists; `None` for a name that
+/// is not a valid folio name.
 pub fn find(name: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
-    for dir in dirs {
-        let path = dir.join(format!("{name}.toml"));
-        if path.is_file() {
-            return Some(path);
-        }
+    if !is_valid_name(name) {
+        return None;
     }
-    None
+    dirs.iter()
+        .map(|dir| dir.join(format!("{name}.toml")))
+        .find(|path| path.is_file())
 }
 
 /// The result of expanding a target list against the available folios.
@@ -275,20 +287,24 @@ pub struct Expansion {
     pub hooks: Vec<Hook>,
     /// Boot contract collected from a folio, if one was declared.
     pub boot: Option<BootManifest>,
-    /// Paths of folio files that were resolved (for syncing into a target).
-    pub referenced: Vec<PathBuf>,
 }
 
 /// Expand `@folio` references in `targets` into their constituent plan names.
 ///
 /// Non-prefixed entries pass through unchanged.  Entries prefixed with `@`
 /// are looked up in `folio_dirs` and replaced with the folio's `plans`,
-/// while their `[[provide]]` and `[[hook]]` blocks are accumulated.
+/// while their `[[provide]]` and `[[hook]]` blocks are accumulated. A folio
+/// file must declare the name it is referenced by.
 pub fn expand(targets: &[String], folio_dirs: &[PathBuf]) -> Result<Expansion> {
     let mut out = Expansion::default();
     for target in targets {
         match target.strip_prefix('@') {
             Some(name) => {
+                if !is_valid_name(name) {
+                    return Err(err(format!(
+                        "invalid folio name '@{name}': must match [a-z0-9][a-z0-9._+-]*"
+                    )));
+                }
                 let path = find(name, folio_dirs).ok_or_else(|| {
                     err(format!(
                         "folio '{}' not found in: {}",
@@ -301,6 +317,13 @@ pub fn expand(targets: &[String], folio_dirs: &[PathBuf]) -> Result<Expansion> {
                     ))
                 })?;
                 let manifest = FolioManifest::load(&path)?;
+                if manifest.folio.name != name {
+                    return Err(err(format!(
+                        "{} declares folio name '{}', expected '{name}'",
+                        path.display(),
+                        manifest.folio.name
+                    )));
+                }
                 out.plans.extend(manifest.folio.plans);
                 out.provides.extend(manifest.provides);
                 out.hooks.extend(manifest.hooks);
@@ -313,7 +336,6 @@ pub fn expand(targets: &[String], folio_dirs: &[PathBuf]) -> Result<Expansion> {
                     }
                     out.boot = Some(boot);
                 }
-                out.referenced.push(path);
             }
             None => out.plans.push(target.clone()),
         }
@@ -498,6 +520,37 @@ version = "6.0"
         .unwrap();
         assert_eq!(exp.plans, vec!["a", "b", "c"]);
         assert_eq!(exp.provides.len(), 1);
-        assert_eq!(exp.referenced, vec![dir.join("core.toml")]);
+    }
+
+    #[test]
+    fn earlier_dir_wins_and_names_are_checked() {
+        use std::fs;
+        let tmp = tempfile::tempdir().unwrap();
+        let high = tmp.path().join("high");
+        let low = tmp.path().join("low");
+        fs::create_dir_all(&high).unwrap();
+        fs::create_dir_all(&low).unwrap();
+        let folio = |name: &str, plan: &str| {
+            format!("[folio]\nname = \"{name}\"\nversion = \"1\"\nplans = [\"{plan}\"]\n")
+        };
+        fs::write(high.join("core.toml"), folio("core", "from-high")).unwrap();
+        fs::write(low.join("core.toml"), folio("core", "from-low")).unwrap();
+        fs::write(low.join("liar.toml"), folio("other", "x")).unwrap();
+        let dirs = [high, low];
+
+        let exp = expand(&["@core".to_string()], &dirs).unwrap();
+        assert_eq!(exp.plans, ["from-high"]);
+
+        let mismatch = expand(&["@liar".to_string()], &dirs).unwrap_err();
+        assert!(
+            mismatch.to_string().contains("expected 'liar'"),
+            "{mismatch}"
+        );
+
+        for bad in ["@../core", "@Core", "@", "@.hidden"] {
+            let e = expand(&[bad.to_string()], &dirs).unwrap_err();
+            assert!(e.to_string().contains("invalid folio name"), "{bad}: {e}");
+        }
+        assert!(find("../core", &dirs).is_none());
     }
 }

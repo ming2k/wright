@@ -8,15 +8,16 @@ use crate::error::Result;
 
 pub const LAUNCH_AFTER_HELP: &str = "\
 Examples:
-  wright launch --root /mnt/new --folio ./folios/core.toml
-  wright launch --root /mnt/new --plans ./plans bash coreutils glibc
-  wright launch --root /mnt/new --plans ./plans --folios ./folios @core
+  wright launch --root /mnt/new --folio ./core.toml
+  wright launch --root /mnt/new --plans ./repo bash coreutils glibc
+  wright launch --root /mnt/new --plans ./repo @core
   wright launch --root /mnt/new @base @maintenance @desktop
 
 Launch fills a target root from a folio manifest or from explicit plan
 names.  --folio takes a single manifest path.  Positional arguments are
-plan names, or folio names prefixed with '@' (resolved under --folios or
-the configured folios_dir).  --plans and --folios are peer overrides.
+plan names, or folio names prefixed with '@', resolved from the folios/
+directory of each plan repository (--plans first, then plans_dir and
+extra_plans_dirs; the first match wins).
 Re-running on the same root converges drift rather than erroring.";
 
 #[derive(Args, Debug)]
@@ -26,17 +27,14 @@ pub struct LaunchArgs {
     #[arg(
         long,
         value_name = "FILE",
-        conflicts_with_all = ["plans", "folios", "plan_targets"],
+        conflicts_with_all = ["plans", "plan_targets"],
     )]
     pub folio: Option<PathBuf>,
 
-    /// Override the plans search directory for this launch.
+    /// Plan repository root searched before the configured ones (its
+    /// plans and folios).
     #[arg(long, value_name = "DIR")]
     pub plans: Option<PathBuf>,
-
-    /// Override the folios search directory for this launch.
-    #[arg(long, value_name = "DIR")]
-    pub folios: Option<PathBuf>,
 
     /// Plan names, or folio names prefixed with '@'.
     #[arg(value_name = "TARGET")]
@@ -97,7 +95,6 @@ pub async fn run(args: LaunchArgs, ctx: &Context<'_>) -> Result<()> {
         Some(path) => LaunchSource::Folio(path),
         None => LaunchSource::Targets {
             plans_dir: args.plans,
-            folios_dir: args.folios,
             targets: args.plan_targets,
         },
     };

@@ -45,7 +45,6 @@ source_dir = "{}"
 db_path = "{}"
 logs_dir = "{}"
 executors_dir = "/etc/wright/executors"
-assemblies_dir = "{}"
 
 [build]
 forge_dir = "{}"
@@ -62,7 +61,6 @@ retry_count = 3
             temp.join("sources").display(),
             temp.join("wright/wright.db").display(),
             temp.join("logs").display(),
-            temp.join("assemblies").display(),
             temp.join("build").display(),
         ),
     )

@@ -49,6 +49,8 @@ impl SubFabricateOutput {
                 maintainer: parent.metadata.maintainer.clone(),
                 abi_epoch: parent.metadata.abi_epoch,
                 abi_stability: parent.metadata.abi_stability,
+                tier: parent.metadata.tier.clone(),
+                tags: parent.metadata.tags.clone(),
             },
             build_deps: Vec::new(),
             link_deps: Vec::new(),

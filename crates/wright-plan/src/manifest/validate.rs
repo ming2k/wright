@@ -1,22 +1,61 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::LazyLock;
 
 use crate::error::{Result, WrightError};
 
 use super::{OutputConfig, PipelineStage, PlanManifest};
 
+/// Maximum length of a plan or output name.
+pub const MAX_NAME_LEN: usize = 64;
+
+/// Flat plan/output identity (ADR-0066 §3.1). `/`, `:`, `@`, whitespace and
+/// uppercase are excluded: `:` separates `plan:output`, `/` would be confused
+/// with a path, and `@` is reserved for repository pinning.
+static NAME_RE: LazyLock<regex::Regex> =
+    LazyLock::new(|| regex::Regex::new(r"^[a-z0-9][a-z0-9._+-]*$").unwrap());
+
+/// Whether `name` is a valid plan or output name.
+pub fn is_valid_name(name: &str) -> bool {
+    name.len() <= MAX_NAME_LEN && NAME_RE.is_match(name)
+}
+
+fn validate_name(kind: &str, name: &str) -> Result<()> {
+    if !NAME_RE.is_match(name) {
+        return Err(WrightError::ValidationError(format!(
+            "invalid {kind} name '{name}': must match [a-z0-9][a-z0-9._+-]*"
+        )));
+    }
+    if name.len() > MAX_NAME_LEN {
+        return Err(WrightError::ValidationError(format!(
+            "{kind} name '{name}' must be at most {MAX_NAME_LEN} characters"
+        )));
+    }
+    Ok(())
+}
+
 impl PlanManifest {
     pub fn validate(&self) -> Result<()> {
-        let name_re = regex::Regex::new(r"^[a-z0-9][a-z0-9_+.-]*$").unwrap();
-        if !name_re.is_match(&self.metadata.name) {
+        validate_name("plan", &self.metadata.name)?;
+
+        if let Some(ref tier) = self.metadata.tier
+            && !crate::repo::is_valid_token(tier)
+        {
             return Err(WrightError::ValidationError(format!(
-                "invalid part name '{}': must match [a-z0-9][a-z0-9_+.-]*",
-                self.metadata.name
+                "invalid tier '{tier}': must match [a-z0-9][a-z0-9_-]*"
             )));
         }
-        if self.metadata.name.len() > 64 {
-            return Err(WrightError::ValidationError(
-                "part name must be at most 64 characters".to_string(),
-            ));
+        let mut seen_tags = HashSet::new();
+        for tag in &self.metadata.tags {
+            if !crate::repo::is_valid_token(tag) {
+                return Err(WrightError::ValidationError(format!(
+                    "invalid tag '{tag}': must match [a-z0-9][a-z0-9_-]*"
+                )));
+            }
+            if !seen_tags.insert(tag) {
+                return Err(WrightError::ValidationError(format!(
+                    "duplicate tag '{tag}'"
+                )));
+            }
         }
 
         // Validate version parses if present
@@ -96,12 +135,7 @@ impl PlanManifest {
                                 sub_name, self.metadata.name
                             )));
                         }
-                        if !name_re.is_match(sub_name) {
-                            return Err(WrightError::ValidationError(format!(
-                                "invalid output name '{}': must match [a-z0-9][a-z0-9_+.-]*",
-                                sub_name
-                            )));
-                        }
+                        validate_name("output", sub_name)?;
                         if matches!(&sub_part.include, Some(v) if v.is_empty()) {
                             return Err(WrightError::ValidationError(format!(
                                 "output '{}': include = [] is invalid; list patterns or omit include for the catch-all",
@@ -172,7 +206,7 @@ impl PlanManifest {
             ("runtime_deps", &self.runtime_deps),
         ];
         for (kind, deps) in &dep_kinds {
-            let mut seen = std::collections::HashSet::new();
+            let mut seen = HashSet::new();
             for dep in *deps {
                 let trimmed = dep.trim();
                 if trimmed.is_empty() {
@@ -241,6 +275,84 @@ fn validate_backup_paths(scope: &str, files: &[String]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn plan_with(name: &str, extra: &str) -> String {
+        format!(
+            "name = \"{name}\"\nversion = \"1.0.0\"\nrelease = 1\ndescription = \"test\"\nlicense = \"MIT\"\narch = \"x86_64\"\n{extra}"
+        )
+    }
+
+    #[test]
+    fn flat_name_contract() {
+        for good in ["procps-ng", "g++", "python3.12", "gtk+3", "r"] {
+            assert!(is_valid_name(good), "rejected {good}");
+            PlanManifest::parse(&plan_with(good, "")).unwrap();
+        }
+        for bad in [
+            "Core/procps",
+            "foo:bar",
+            "foo@repo",
+            "Procps",
+            "-bad",
+            ".bad",
+            "",
+            "foo bar",
+        ] {
+            assert!(!is_valid_name(bad), "accepted {bad:?}");
+            assert!(PlanManifest::parse(&plan_with(bad, "")).is_err());
+        }
+        assert!(!is_valid_name(&"a".repeat(MAX_NAME_LEN + 1)));
+    }
+
+    #[test]
+    fn output_names_follow_the_flat_contract() {
+        for bad in ["lib/x", "x:y", "x@r", "X"] {
+            let toml_str = plan_with(
+                "demo",
+                &format!(
+                    "[[output]]\nname = \"demo\"\n\n[[output]]\nname = \"{bad}\"\ndescription = \"d\"\ninclude = [\"/usr/lib/**\"]\n"
+                ),
+            );
+            let err = PlanManifest::parse(&toml_str).unwrap_err().to_string();
+            assert!(err.contains("invalid output name"), "{bad}: {err}");
+        }
+    }
+
+    #[test]
+    fn tier_and_tags_are_optional_and_validated() {
+        let plain = PlanManifest::parse(&plan_with("demo", "")).unwrap();
+        assert_eq!(plain.metadata.tier, None);
+        assert!(plain.metadata.tags.is_empty());
+
+        let tagged = PlanManifest::parse(&plan_with(
+            "demo",
+            "tier = \"core\"\ntags = [\"sys\", \"proc\"]",
+        ))
+        .unwrap();
+        assert_eq!(tagged.metadata.tier.as_deref(), Some("core"));
+        assert_eq!(tagged.metadata.tags, ["sys", "proc"]);
+
+        let sectioned = PlanManifest::parse(
+            "[plan]\nname = \"demo\"\nrelease = 1\ndescription = \"d\"\nlicense = \"MIT\"\narch = \"x86_64\"\ntier = \"extra\"\ntags = [\"net\"]\n",
+        )
+        .unwrap();
+        assert_eq!(sectioned.metadata.tier.as_deref(), Some("extra"));
+        assert_eq!(sectioned.metadata.tags, ["net"]);
+
+        for bad in [
+            "tier = \"\"",
+            "tier = \"Core\"",
+            "tags = [\"Sys\"]",
+            "tags = [\"\"]",
+            "tags = [\"sys\", \"sys\"]",
+            "tags = [\"a.b\"]",
+        ] {
+            assert!(
+                PlanManifest::parse(&plan_with("demo", bad)).is_err(),
+                "accepted {bad}"
+            );
+        }
+    }
 
     #[test]
     fn test_invalid_name() {

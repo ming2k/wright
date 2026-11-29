@@ -101,6 +101,7 @@ impl EdgeDomain {
 pub async fn build_graph(config: &GlobalConfig, db: &ReadOnlyDb) -> Result<GraphDoc> {
     let plan_dirs = plan_search_dirs(config);
     let index = PlanIndex::discover(&plan_dirs).context("failed to discover plans")?;
+    let catalog = index.catalog().context("failed to discover plans")?;
     let mut manifests = index.load_all().context("failed to load plans")?;
     manifests.sort_by(|a, b| a.0.cmp(&b.0));
 
@@ -127,8 +128,7 @@ pub async fn build_graph(config: &GlobalConfig, db: &ReadOnlyDb) -> Result<Graph
                 if target.is_empty() || target == *name {
                     continue;
                 }
-                if index.path_for(&target).is_none() && !external_names.iter().any(|n| n == &target)
-                {
+                if catalog.get(&target).is_none() && !external_names.iter().any(|n| n == &target) {
                     external_names.push(target.clone());
                 }
                 if seen_edges.insert((name.clone(), target.clone(), domain)) {

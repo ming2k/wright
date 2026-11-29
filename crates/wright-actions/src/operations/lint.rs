@@ -63,18 +63,18 @@ async fn execute_verify_installed(config: &GlobalConfig) -> Result<()> {
 
 async fn execute_plan_lint(targets: Vec<String>, config: &GlobalConfig) -> Result<()> {
     let t0 = WorkflowTiming::new();
-    crate::cli_action!("Linting", "{} plan(s)", targets.len());
-    if let Err(e) = resolve::lint_dependency_graph_for_targets(config, &targets) {
-        return Err(crate::error::WrightError::ValidationError(format!(
-            "lint failed: {}",
-            e
-        )));
+    if targets.is_empty() {
+        crate::cli_action!("Linting", "all plans");
+    } else {
+        crate::cli_action!("Linting", "{} plan(s)", targets.len());
     }
+    let linted = resolve::lint_dependency_graph_for_targets(config, &targets)
+        .map_err(|e| crate::error::WrightError::ValidationError(format!("lint failed: {}", e)))?;
     crate::cli_action!(
         "Finished",
         "lint in {}: {} plans clean",
         crate::util::timing::format_duration(t0.elapsed()),
-        targets.len(),
+        linted,
     );
     Ok(())
 }

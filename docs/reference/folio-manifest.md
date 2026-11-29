@@ -13,25 +13,27 @@ Unknown keys and tables are rejected at parse time.
 ## File Location
 
 Folio files are bare TOML files named after the folio: `core.toml`,
-`desktop.toml`, etc.  They live in a dedicated folios directory that is a
-**peer** of the plans directory, not nested inside it:
+`desktop.toml`, etc.  They live in the `folios/` directory of a plan
+repository, next to its plans
+([ADR-0067](../adr/0067-folios-live-in-plan-repositories.md)):
 
 ```
-/var/lib/wright/
+/var/lib/wright/repo/
+├── repo.toml
 ├── plans/        ← plan recipes (per-part)
-│   ├── glibc/
-│   └── bash/
+│   ├── gl/glibc/plan.toml
+│   └── ba/bash/plan.toml
 └── folios/       ← system recipes (per-system)
     ├── core.toml
     └── desktop.toml
 ```
 
-Resolution order for `@name`:
-
-1. `wright launch --folios <DIR>` (if given) — `<DIR>/<name>.toml`
-2. `general.folios_dir` — `<dir>/<name>.toml`
-
-The first match wins.  Folios are never searched under `plans_dir`.
+`@name` resolves to `<root>/folios/<name>.toml` in the first plan root that
+has it: `wright launch --plans <DIR>` (if given), then `plans_dir`, then each
+`extra_plans_dirs` entry in order. A folio name follows the plan-name rule
+(`[a-z0-9][a-z0-9._+-]*`), and the file must declare that name in
+`[folio].name`. `folios/` holds nothing but folio files; `wright lint` rejects
+anything else, and checks that every listed plan exists.
 
 ## `[folio]` (required)
 

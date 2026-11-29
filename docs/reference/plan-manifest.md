@@ -15,6 +15,15 @@ Reference for every key, table, and field in a Wright plan manifest.
 | `arch` | string | yes | — | Target architecture (e.g. `x86_64`) |
 | `url` | string | no | — | Upstream project URL |
 | `maintainer` | string | no | — | Maintainer name and email |
+| `tier` | string | no | — | Dependency tier, checked against the repository's `[tiers]` policy by `wright lint` |
+| `tags` | list of strings | no | `[]` | Free-form classification tags; no effect on identity or layout |
+
+Plan and output names are flat global identifiers: no category prefixes
+([ADR-0066](../adr/0066-scalable-plan-repository-architecture.md)). Group
+ecosystems with prefixes (`python-*`, `perl-*`, `font-*`), parallel versions
+and variants with suffixes (`gtk3`, `gtk4`, `llvm18`, `*-bin`), and resolve
+rare upstream collisions with an explicit name (`nodejs`, `git-delta`) plus
+`conflicts` when installed paths collide.
 
 ## Version Policy
 
@@ -406,11 +415,75 @@ default_isolation = "strict"
 | `required_paths` | list of strings | `[]` | Existing absolute paths to bind-mount read-only at the same path in isolation |
 | `default_isolation` | string | `""` | Isolation used when a stage omits `isolation`; empty inherits the global build default |
 
+## Plan Repositories
+
+Every plan root (`plans_dir` and each `extra_plans_dirs` entry) may contain a
+`repo.toml` at its top level. The default primary repository looks like this:
+
+```text
+/var/lib/wright/repo/
+├── repo.toml
+├── README.md            # optional: anything outside plans/ is not a plan
+├── plans/
+│   ├── gl/glibc/plan.toml
+│   └── pr/procps-ng/plan.toml
+└── folios/              # system recipes (ADR-0067)
+    └── base.toml
+```
+
+The descriptor:
+
+```toml
+name = "official"         # required: [a-z0-9][a-z0-9._-]*
+layout = "sharded-v1"     # "scan" (default) | "sharded-v1"
+
+[tiers]                   # optional: tier -> tiers its plans may depend on
+core    = ["core"]
+extra   = ["core", "extra"]
+testing = ["core", "extra", "testing"]
+```
+
+Unknown keys are rejected, and every tier named in a `[tiers]` value must
+itself be a key. A root without `repo.toml` is an unnamed `scan` root with no
+tier policy.
+
+### Layouts
+
+| Layout | Placement | Lookup by name |
+|--------|-----------|----------------|
+| `scan` | Anywhere under the root | The root is walked once when plans are indexed |
+| `sharded-v1` | Exactly `plans/<shard>/<name>/plan.toml` | One `stat` of the canonical path; no walk |
+
+The shard is the first two characters of the name, or the whole name when it
+is one character: `procps-ng` → `plans/pr/procps-ng/plan.toml`, `go` →
+`plans/go/go/plan.toml`, `r` → `plans/r/r/plan.toml`. A `plan.toml` in a
+`sharded-v1` root anywhere else is not indexed and is a lint error; a file at a
+canonical path that declares a different `name` is an error on lookup.
+
+### Precedence and duplicates
+
+- Two `plan.toml` files declaring the same `name` within one root are an
+  error: every command that indexes plans fails, naming both files.
+- Across roots, the earliest root in `plans_dir`, `extra_plans_dirs` order
+  wins. Later copies are shadowed and reported by `wright lint`.
+
+### Tier policy
+
+When a root's `repo.toml` defines `[tiers]`, `wright lint` warns about plans
+that omit `tier`, rejects a `tier` the policy does not define, and rejects any
+`build_deps`, `link_deps`, or `runtime_deps` entry whose plan declares a tier
+outside `tiers[<plan tier>]` (checked when that plan's root also defines a
+tier policy). Promoting a plan between tiers is a one-line `tier` change; it
+never moves the file.
+
 ## Validation Rules
 
 | Rule | Detail |
 |------|--------|
-| `name` | Must match `[a-z0-9][a-z0-9_+.-]*`, max 64 characters |
+| `name` | Must match `[a-z0-9][a-z0-9._+-]*`, max 64 characters (`/`, `:`, `@`, whitespace, and uppercase are not allowed) |
+| `[[output]].name` | Same rule as `name` |
+| `tier` | Optional. Must match `[a-z0-9][a-z0-9_-]*` |
+| `tags` | Optional. Each must match `[a-z0-9][a-z0-9_-]*`; no duplicates |
 | `version` | Optional. If present, must be a non-empty alphanumeric string |
 | `release` | Must be >= 1 |
 | `epoch` | Must be >= 0 (default 0) |

@@ -91,12 +91,12 @@ pub(super) async fn expand_missing_dependencies(
 
             if !build_set.contains(&dep_plan_name)
                 && let Some(label) = dependency_match_label(&dep_ref, index, db, policies).await?
-                && let Some(plan_path) = index.path_for(&dep_plan_name)
+                && let Some(plan_path) = index.path_for(&dep_plan_name)?
             {
                 debug!(event = "graph.resolving", plan_name = %dep_plan_name, "Resolving dependency");
                 debug!(event = "graph.added", plan_name = %dep_plan_name, reason = %label, "Dependency added to build set");
                 resolved_count += 1;
-                plans_to_build.insert(plan_path.clone());
+                plans_to_build.insert(plan_path);
                 build_set.insert(dep_plan_name.clone());
                 parent_map
                     .entry(dep_plan_name.clone())
@@ -163,12 +163,12 @@ pub(super) async fn expand_missing_dependencies(
                         if !build_set.contains(&rdep_plan_name)
                             && let Some(label) =
                                 dependency_match_label(&rdep_ref, index, db, policies).await?
-                            && let Some(rdep_plan_path) = index.path_for(&rdep_plan_name)
+                            && let Some(rdep_plan_path) = index.path_for(&rdep_plan_name)?
                         {
                             debug!(event = "graph.resolving", plan_name = %rdep_plan_name, needed_by = %build_dep_plan_name, "Resolving dependency");
                             debug!(event = "graph.added", plan_name = %rdep_plan_name, reason = %label, needed_by = %build_dep_plan_name, "Dependency added to build set");
                             resolved_count += 1;
-                            plans_to_build.insert(rdep_plan_path.clone());
+                            plans_to_build.insert(rdep_plan_path);
                             build_set.insert(rdep_plan_name.clone());
                             parent_map
                                 .entry(rdep_plan_name.clone())
@@ -477,11 +477,11 @@ pub(super) async fn expand_rebuild_deps(
             })
             .collect();
 
-        if let Some(path) = index.path_for(&plan_name) {
+        if let Some(path) = index.path_for(&plan_name)? {
             runtime_deps.insert(plan_name.clone(), r_deps);
             build_deps.insert(plan_name.clone(), b_deps);
             link_deps.insert(plan_name.clone(), l_deps);
-            all_name_to_path.insert(plan_name, path.clone());
+            all_name_to_path.insert(plan_name, path);
         }
     }
 
@@ -645,8 +645,8 @@ pub(super) fn build_dep_map(
             // plan may already occupy this name in part_to_plan, and the
             // plan itself must still be registered.
             if !known_plans.contains(&dep_plan_name)
-                && let Some(dep_path) = index.path_for(&dep_plan_name)
-                && let Ok(dep_manifest) = PlanManifest::from_file(dep_path)
+                && let Some(dep_path) = index.path_for(&dep_plan_name)?
+                && let Ok(dep_manifest) = PlanManifest::from_file(&dep_path)
             {
                 known_plans.insert(dep_plan_name.clone());
                 part_to_plan.insert(dep_plan_name.clone(), dep_plan_name.clone());

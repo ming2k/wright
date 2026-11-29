@@ -8,7 +8,17 @@ use std::path::{Path, PathBuf};
 pub mod error;
 pub use error::{ConfigError, Result};
 
+/// Prefix of configuration environment variables.
+const ENV_PREFIX: &str = "WRIGHT_";
+
+/// Separator between section and key in a configuration environment
+/// variable: `WRIGHT_GENERAL__PLANS_DIR` sets `general.plans_dir`. A double
+/// underscore keeps keys that contain `_` intact, and variables without it
+/// (`WRIGHT_LOG`, `WRIGHT_ROOT`, ...) are not configuration.
+const ENV_NESTING: &str = "__";
+
 #[derive(Debug, Deserialize, Serialize, Clone)]
+#[serde(deny_unknown_fields)]
 pub struct GlobalConfig {
     #[serde(default = "default_general")]
     pub general: GeneralConfig,
@@ -19,20 +29,20 @@ pub struct GlobalConfig {
 }
 
 #[derive(Debug, Deserialize, Serialize, Clone)]
+#[serde(deny_unknown_fields)]
 pub struct GeneralConfig {
     #[serde(default = "default_arch")]
     pub arch: String,
+    /// Primary plan repository root: `repo.toml`, `plans/`, and `folios/`
+    /// (ADR-0066, ADR-0067).
     #[serde(default = "default_plans_dir")]
     pub plans_dir: PathBuf,
-    /// Directory containing folio manifest files (`<name>.toml`).
-    /// Defaults to the `folios` sibling of `plans_dir`.
-    #[serde(default = "default_folios_dir")]
-    pub folios_dir: PathBuf,
-    /// Additional plan search directories consulted after `plans_dir`.
-    /// Relative paths are resolved against the working directory at runtime.
+    /// Additional plan repository roots consulted after `plans_dir`, in
+    /// order. Relative paths are resolved against the working directory at
+    /// runtime.
     #[serde(default)]
     pub extra_plans_dirs: Vec<PathBuf>,
-    #[serde(default = "default_parts_dir", alias = "components_dir")]
+    #[serde(default = "default_parts_dir")]
     pub parts_dir: PathBuf,
     #[serde(default = "default_store_dir")]
     pub store_dir: PathBuf,
@@ -93,6 +103,7 @@ pub struct ForgeConfig {
 }
 
 #[derive(Debug, Deserialize, Serialize, Clone)]
+#[serde(deny_unknown_fields)]
 pub struct NetworkConfig {
     #[serde(default = "default_timeout")]
     pub download_timeout: u64,
@@ -112,7 +123,6 @@ fn default_general() -> GeneralConfig {
     GeneralConfig {
         arch: default_arch(),
         plans_dir: default_plans_dir(),
-        folios_dir: default_folios_dir(),
         extra_plans_dirs: Vec::new(),
         parts_dir: default_parts_dir(),
         store_dir: default_store_dir(),
@@ -176,14 +186,18 @@ fn get_xdg_config() -> Option<PathBuf> {
         .map(|p| p.join("wright/wright.toml"))
 }
 
+/// `WRIGHT_<SECTION>__<KEY>` environment overrides.
+fn env_overrides() -> Env {
+    Env::prefixed(ENV_PREFIX)
+        .filter(|key| key.as_str().contains(ENV_NESTING))
+        .split(ENV_NESTING)
+}
+
 fn default_arch() -> String {
     "x86_64".to_string()
 }
 fn default_plans_dir() -> PathBuf {
-    PathBuf::from("/var/lib/wright/plans")
-}
-fn default_folios_dir() -> PathBuf {
-    PathBuf::from("/var/lib/wright/folios")
+    PathBuf::from("/var/lib/wright/repo")
 }
 fn default_parts_dir() -> PathBuf {
     PathBuf::from("/var/lib/wright/parts")
@@ -301,8 +315,7 @@ impl GlobalConfig {
             figment = figment.merge(Toml::file("./wright.toml"));
         }
 
-        // Allow env var overrides, e.g., WRIGHT_BUILD_FORGE_DIR
-        figment = figment.merge(Env::prefixed("WRIGHT_").split("_"));
+        figment = figment.merge(env_overrides());
 
         let config: Self = figment
             .extract()
@@ -327,8 +340,8 @@ impl GlobalConfig {
     /// `source_dir` and `store_dir` are the only directories a cold build may
     /// purge. If either is equal to, contains, or is contained by the part
     /// inventory, the database, the ledger, logs, or the forge workspace, a
-    /// purge would destroy durable state. `plans_dir`, `folios_dir`, and
-    /// `executors_dir` are protected in one direction: a cache root must not
+    /// purge would destroy durable state. Plan roots and `executors_dir` are
+    /// protected in one direction: a cache root must not
     /// contain them, but a cache nested inside them is harmless (the purge only
     /// walks the cache itself).
     ///
@@ -377,11 +390,6 @@ impl GlobalConfig {
             (
                 "general.plans_dir".to_string(),
                 self.general.plans_dir.clone(),
-                Overlap::ContainedOnly,
-            ),
-            (
-                "general.folios_dir".to_string(),
-                self.general.folios_dir.clone(),
                 Overlap::ContainedOnly,
             ),
             (
@@ -438,14 +446,13 @@ impl GlobalConfig {
     /// Rebase every path that belongs to a target system under `root`.
     ///
     /// This is the configuration a command must use when it operates on a
-    /// mounted target root: plans, folios, executors, caches, logs, the forge
+    /// mounted target root: the plan repository, executors, caches, logs, the forge
     /// workspace, and the registry all come from the target itself. A launched
     /// system is self-contained, so reading host paths here would mix two
     /// systems.
     pub fn rooted_for_target(&self, root: &Path) -> Self {
         let mut out = self.clone();
-        out.general.plans_dir = root.join("var/lib/wright/plans");
-        out.general.folios_dir = root.join("var/lib/wright/folios");
+        out.general.plans_dir = root.join("var/lib/wright/repo");
         out.general.parts_dir = root.join("var/lib/wright/parts");
         out.general.store_dir = root.join("var/lib/wright/store");
         out.general.source_dir = root.join("var/lib/wright/sources");
@@ -547,10 +554,13 @@ fn lexical_normalize(path: &Path) -> PathBuf {
 }
 
 #[cfg(test)]
+// `figment::Jail` closures return figment's own (large) error type.
+#[allow(clippy::result_large_err)]
 mod tests {
     use std::path::PathBuf;
 
-    use super::{GlobalConfig, default_db_path};
+    use super::{GlobalConfig, Result, default_db_path};
+    use std::path::Path;
 
     #[test]
     fn new_default_db_path() {
@@ -562,12 +572,22 @@ mod tests {
 
     #[test]
     fn rejects_invalid_default_isolation_during_load() {
-        let root = tempfile::tempdir().unwrap();
-        let path = root.path().join("wright.toml");
-        std::fs::write(&path, "[build]\ndefault_isolation = \"container\"\n").unwrap();
+        figment::Jail::expect_with(|jail| {
+            jail.create_file(
+                "wright.toml",
+                "[build]\ndefault_isolation = \"container\"\n",
+            )?;
+            let error = load_jailed().unwrap_err().to_string();
+            assert!(error.contains("invalid build.default_isolation"));
+            Ok(())
+        });
+    }
 
-        let error = GlobalConfig::load(Some(&path)).unwrap_err().to_string();
-        assert!(error.contains("invalid build.default_isolation"));
+    /// Load `./wright.toml` inside a [`figment::Jail`]. Every test that
+    /// loads configuration runs jailed: `load` reads the process environment,
+    /// and only jailed tests are serialized against env mutations.
+    fn load_jailed() -> Result<GlobalConfig> {
+        GlobalConfig::load(Some(Path::new("wright.toml")))
     }
 
     #[test]
@@ -639,7 +659,6 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let mut config = GlobalConfig::default();
         config.general.plans_dir = root.path().join("plans");
-        config.general.folios_dir = root.path().join("folios");
         config.general.parts_dir = root.path().join("parts");
         config.general.store_dir = root.path().join("store");
         config.general.source_dir = root.path().join("plans/.wright/sources");
@@ -699,33 +718,89 @@ mod tests {
 
     #[test]
     fn load_rejects_an_overlapping_layout() {
-        let root = tempfile::tempdir().unwrap();
-        let path = root.path().join("wright.toml");
-        let parts = root.path().join("parts");
-        std::fs::write(
-            &path,
-            format!(
-                "[general]\nsource_dir = \"{}\"\nparts_dir = \"{}\"\nstore_dir = \"{}\"\ndb_path = \"{}\"\n",
-                parts.display(),
-                parts.display(),
-                root.path().join("store").display(),
-                root.path().join("wright.db").display(),
-            ),
-        )
-        .unwrap();
-
-        let error = GlobalConfig::load(Some(&path)).unwrap_err().to_string();
-        assert!(error.contains("storage layout conflict"));
+        figment::Jail::expect_with(|jail| {
+            let root = jail.directory().to_path_buf();
+            let parts = root.join("parts");
+            jail.create_file(
+                "wright.toml",
+                &format!(
+                    "[general]\nsource_dir = \"{}\"\nparts_dir = \"{}\"\nstore_dir = \"{}\"\ndb_path = \"{}\"\n",
+                    parts.display(),
+                    parts.display(),
+                    root.join("store").display(),
+                    root.join("wright.db").display(),
+                ),
+            )?;
+            let error = load_jailed().unwrap_err().to_string();
+            assert!(error.contains("storage layout conflict"));
+            Ok(())
+        });
     }
+
+    #[test]
+    fn shipped_example_config_is_valid() {
+        // `scripts/install.sh --with-config` installs this file verbatim.
+        let example = include_str!("../../../wright.toml.example");
+        figment::Jail::expect_with(|jail| {
+            jail.create_file("wright.toml", example)?;
+            let config = load_jailed().map_err(|e| e.to_string())?;
+            assert_eq!(config.general.plans_dir, Path::new("/var/lib/wright/repo"));
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn unknown_and_removed_keys_are_rejected() {
+        for (section, key) in [
+            ("general", "folios_dir"),
+            ("general", "components_dir"),
+            ("network", "proxy"),
+            ("bogus", "x"),
+        ] {
+            figment::Jail::expect_with(|jail| {
+                jail.create_file("wright.toml", &format!("[{section}]\n{key} = \"/x\"\n"))?;
+                let error = load_jailed().unwrap_err().to_string();
+                assert!(error.contains("unknown field"), "{section}.{key}: {error}");
+                Ok(())
+            });
+        }
+    }
+
+    #[test]
+    fn env_overrides_use_double_underscore_nesting() {
+        figment::Jail::expect_with(|jail| {
+            jail.create_file("wright.toml", "")?;
+            jail.set_env("WRIGHT_GENERAL__PLANS_DIR", "/env/repo");
+            jail.set_env("WRIGHT_BUILD__FORGE_DIR", "/env/forge");
+            jail.set_env("WRIGHT_NETWORK__RETRY_COUNT", "7");
+            // Not configuration: no section separator.
+            jail.set_env("WRIGHT_LOG", "debug");
+            jail.set_env("WRIGHT_ROOT", "/mnt/target");
+            jail.set_env("WRIGHT_BUILD_PHASE", "mvp");
+            let config = load_jailed().unwrap();
+            assert_eq!(config.general.plans_dir, Path::new("/env/repo"));
+            assert_eq!(config.build.forge_dir, Path::new("/env/forge"));
+            assert_eq!(config.network.retry_count, 7);
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn env_override_typos_fail_loudly() {
+        figment::Jail::expect_with(|jail| {
+            jail.create_file("wright.toml", "")?;
+            jail.set_env("WRIGHT_GENERAL__PLANS_DIRR", "/env/repo");
+            let error = load_jailed().unwrap_err().to_string();
+            assert!(error.contains("unknown field"), "{error}");
+            Ok(())
+        });
+    }
+
     #[test]
     fn rooted_target_rebases_every_system_path() {
         let root = std::path::Path::new("/mnt/target");
         let config = GlobalConfig::default().rooted_for_target(root);
-        assert_eq!(config.general.plans_dir, root.join("var/lib/wright/plans"));
-        assert_eq!(
-            config.general.folios_dir,
-            root.join("var/lib/wright/folios")
-        );
+        assert_eq!(config.general.plans_dir, root.join("var/lib/wright/repo"));
         assert_eq!(config.general.parts_dir, root.join("var/lib/wright/parts"));
         assert_eq!(config.general.store_dir, root.join("var/lib/wright/store"));
         assert_eq!(
@@ -755,7 +830,6 @@ mod tests {
         let host = GlobalConfig::default();
         let config = host.rooted_for_launch(root);
         assert_eq!(config.general.plans_dir, host.general.plans_dir);
-        assert_eq!(config.general.folios_dir, host.general.folios_dir);
         assert_eq!(config.general.executors_dir, host.general.executors_dir);
         assert_eq!(config.general.parts_dir, root.join("var/lib/wright/parts"));
         assert_eq!(

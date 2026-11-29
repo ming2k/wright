@@ -21,8 +21,8 @@ pub(super) fn load_manifest(target: &str, index: &PlanIndex) -> Result<PlanManif
     if manifest_path.is_file() {
         return PlanManifest::from_file(&manifest_path).map_err(Into::into);
     }
-    if let Some(path) = index.path_for(target) {
-        return PlanManifest::from_file(path).map_err(Into::into);
+    if let Some(path) = index.path_for(target)? {
+        return PlanManifest::from_file(&path).map_err(Into::into);
     }
 
     Err(WrightError::PartNotFound(format!(

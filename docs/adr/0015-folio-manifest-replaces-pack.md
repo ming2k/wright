@@ -13,7 +13,9 @@ Accepted. The folio file-format details — the `[config]` table, the `arch`
 field, and the fixed `folio.toml` filename — and the `apply` command name
 are **superseded by [ADR-0031](0031-folio-manifest-amendments.md)**. The
 core ruling — a pure plan-list manifest replaces the binary pack format —
-remains in force.
+remains in force. The folio location (a `folios_dir` peer of `plans_dir`) is
+**superseded by [ADR-0067](0067-folios-live-in-plan-repositories.md)**:
+folios live in each plan repository's `folios/`.
 
 ## Context
 

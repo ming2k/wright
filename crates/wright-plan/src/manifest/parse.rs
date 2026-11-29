@@ -52,6 +52,8 @@ struct RawPlanMetadata {
     pub maintainer: Option<String>,
     pub abi_epoch: Option<u32>,
     pub abi_stability: Option<AbiStability>,
+    pub tier: Option<String>,
+    pub tags: Option<Vec<String>>,
 }
 
 impl RawPlanMetadata {
@@ -68,6 +70,8 @@ impl RawPlanMetadata {
             maintainer: self.maintainer.or(other.maintainer),
             abi_epoch: self.abi_epoch.or(other.abi_epoch),
             abi_stability: self.abi_stability.unwrap_or(other.abi_stability),
+            tier: self.tier.or(other.tier),
+            tags: self.tags.unwrap_or(other.tags),
         }
     }
 }
@@ -259,6 +263,8 @@ impl PlanManifest {
                 maintainer: flattened_metadata.maintainer,
                 abi_epoch: flattened_metadata.abi_epoch,
                 abi_stability: flattened_metadata.abi_stability.unwrap_or_default(),
+                tier: flattened_metadata.tier,
+                tags: flattened_metadata.tags.unwrap_or_default(),
             }
         };
 
