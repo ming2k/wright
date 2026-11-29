@@ -41,11 +41,12 @@ fn install_query_remove_in_a_target_root() {
         "install did not deploy the file; log:\n{install_log}"
     );
 
+    // A single output named after its plan is listed as the bare plan name.
     let list = harness.run_ok(&["list", "--root", root_arg]);
+    let listed = String::from_utf8_lossy(&list.stdout);
     assert!(
-        String::from_utf8_lossy(&list.stdout).contains("hello-e2e:hello-e2e"),
-        "list did not report the deployed target: {}",
-        String::from_utf8_lossy(&list.stdout)
+        listed.lines().any(|line| line.trim() == "hello-e2e"),
+        "list did not report the deployed target: {listed}"
     );
 
     let files = harness.run_ok(&["files", "--root", root_arg, "hello-e2e"]);

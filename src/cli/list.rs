@@ -18,7 +18,9 @@ Examples:
   wright list --filter provided
   wright list --json
 
-By default deployed parts are listed as canonical target identifiers (plan:output, e.g. optics:flux).
+By default single-output plans whose output matches the plan name are listed as `plan` (e.g.
+procps-ng); multi-output plans and differently named outputs are listed as `plan:output` (e.g.
+optics:flux, networkmanager:libnm). --json always emits the full `plan:output` target field.
 An optional TARGET uses the universal plan/output identifier (`plan`, `plan:*`, `output`, or
 `plan:output`) to narrow the rows before projection. Use --plan-only or --part-only to project
 output to a single namespace (suitable for piping), -f/--filter to apply resource access graph

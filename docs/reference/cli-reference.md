@@ -219,7 +219,7 @@ echo "glibc 2.40" | wright provide
 
 ### `wright list [TARGET]`
 
-List deployed targets, plans, and parts. By default parts are listed as canonical target identifiers (`plan:output`, e.g. `optics:flux`). An optional target follows the universal plan/output identifier and narrows the rows before projection: `plan` or `plan:*` selects every deployed output of the plan, `output` or `plan:output` selects one output. Use `--plan-only` or `--part-only` to project output to a single namespace. Use `-f`/`--filter` to apply resource access graph (RAG) query filters (e.g. `leaf`, `orphan`, `provided`); a target and a filter intersect.
+List deployed targets, plans, and parts. By default single-output plans whose output matches the plan name are listed as `plan` (e.g. `procps-ng`), while multi-output plans and differently named outputs are listed as `plan:output` (e.g. `optics:flux`, `networkmanager:libnm`). `--json` always emits the full `plan:output` target field. An optional target follows the universal plan/output identifier and narrows the rows before projection: `plan` or `plan:*` selects every deployed output of the plan, `output` or `plan:output` selects one output. Use `--plan-only` or `--part-only` to project output to a single namespace. Use `-f`/`--filter` to apply resource access graph (RAG) query filters (e.g. `leaf`, `orphan`, `provided`); a target and a filter intersect.
 
 ```bash
 wright list

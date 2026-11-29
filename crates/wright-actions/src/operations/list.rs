@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use crate::error::{Diagnostic, Result, WrightError};
 use crate::identify::{Identifier, resolve};
 use wright_registry::database::{Origin, PartWithPlan, ReadOnlyDb};
@@ -68,7 +70,13 @@ pub async fn execute_list(db: &ReadOnlyDb, request: ListRequest<'_>) -> Result<(
     } else if request.part_only {
         format_parts(&parts, request.long)
     } else {
-        format_targets(&parts, request.long)
+        let plan_counts =
+            if request.target.is_none() && request.filter.unwrap_or("").trim().is_empty() {
+                plan_output_counts(&parts)
+            } else {
+                plan_output_counts(&db.list_parts().await?)
+            };
+        format_targets(&parts, &plan_counts, request.long)
     };
     for line in lines {
         crate::outln!("{}", line);
@@ -167,12 +175,37 @@ fn ver_rel_arch(version: &str, release: i64, arch: &str) -> String {
     }
 }
 
-/// Default view: canonical target identifiers (plan:output, e.g. optics:flux).
-fn format_targets(parts: &[PartWithPlan], long: bool) -> Vec<String> {
+fn plan_output_counts(parts: &[PartWithPlan]) -> HashMap<String, usize> {
+    let mut counts = HashMap::new();
+    for part in parts {
+        *counts.entry(part.plan_name.clone()).or_insert(0) += 1;
+    }
+    counts
+}
+
+/// Format a target identifier for human-readable output: collapse `plan:output`
+/// to bare `plan` when the plan has exactly one deployed output sharing its own
+/// name (consistent with ADR-0063); keep `plan:output` for split plans and
+/// differently named outputs.
+fn format_target_id(part: &PartWithPlan, plan_counts: &HashMap<String, usize>) -> String {
+    if part.plan_name == part.name && plan_counts.get(&part.plan_name).copied() == Some(1) {
+        part.name.clone()
+    } else {
+        format!("{}:{}", part.plan_name, part.name)
+    }
+}
+
+/// Default view: target identifiers (`plan` for single-output same-named plans,
+/// `plan:output` for multi-output plans or differently named outputs).
+fn format_targets(
+    parts: &[PartWithPlan],
+    plan_counts: &HashMap<String, usize>,
+    long: bool,
+) -> Vec<String> {
     parts
         .iter()
         .map(|part| {
-            let target = format!("{}:{}", part.plan_name, part.name);
+            let target = format_target_id(part, plan_counts);
             if !long {
                 return target;
             }
@@ -274,14 +307,53 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn default_target_view_lists_canonical_targets() {
+    async fn default_target_view_collapses_single_same_named_output() {
         let db = test_db().await;
         add_plan(&db, "llvm", "20.1.0", &["clang", "lld"]).await;
+        add_plan(
+            &db,
+            "networkmanager",
+            "1.44.0",
+            &["libnm", "networkmanager"],
+        )
+        .await;
+        add_plan(&db, "optics", "0.2.0", &["flux"]).await;
         add_plan(&db, "zlib", "1.3.1", &["zlib"]).await;
 
         let parts = db.list_parts().await.unwrap();
-        let lines = format_targets(&parts, false);
-        assert_eq!(lines, ["llvm:clang", "llvm:lld", "zlib:zlib"]);
+        let counts = plan_output_counts(&parts);
+        let lines = format_targets(&parts, &counts, false);
+        assert_eq!(
+            lines,
+            [
+                "llvm:clang",
+                "optics:flux",
+                "networkmanager:libnm",
+                "llvm:lld",
+                "networkmanager:networkmanager",
+                "zlib",
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn narrowed_multi_output_same_named_part_stays_qualified() {
+        let db = test_db().await;
+        add_plan(
+            &db,
+            "networkmanager",
+            "1.44.0",
+            &["libnm", "networkmanager"],
+        )
+        .await;
+
+        let all = db.list_parts().await.unwrap();
+        let counts = plan_output_counts(&all);
+        let narrowed = select_parts(&db, &request(Some("networkmanager:networkmanager"), None))
+            .await
+            .unwrap();
+        let lines = format_targets(&narrowed, &counts, false);
+        assert_eq!(lines, ["networkmanager:networkmanager"]);
     }
 
     #[tokio::test]
@@ -290,10 +362,12 @@ mod tests {
         add_plan(&db, "zlib", "1.3.1", &["zlib"]).await;
 
         let parts = db.list_parts().await.unwrap();
-        let lines = format_targets(&parts, true);
+        let counts = plan_output_counts(&parts);
+        let lines = format_targets(&parts, &counts, true);
         assert_eq!(lines.len(), 1);
         assert!(lines[0].starts_with("manual"));
-        assert!(lines[0].contains("zlib:zlib"));
+        assert!(lines[0].contains(" zlib "));
+        assert!(!lines[0].contains("zlib:zlib"));
         assert!(lines[0].contains("1.3.1-1-x86_64"));
     }
 
