@@ -1,5 +1,19 @@
 # Changelog
 
+## [5.9.1] - 2026-12-11
+
+### Changed
+- **Breaking: consolidated CLI from 21 to 12 atomic, privilege-pure commands (ADR-0069).** Commands are now grouped into System (`install`, `upgrade`, `remove`, `launch`, `db`), Local (`build`, `image`, `clean`), and Read (`list`, `info`, `doctor`, `lint`), with a global `--root` flag and globally unique short flags.
+- **Overhauled terminal output and interaction (ADR-0068).** Added a flat 4-column execution preview with `<start..end>` ranges and direct-parent causal reasons, column-12 verb spine, append-only ledger with height-capped live deck, real-time CI lifecycle stream, and gutterless drill-down errors.
+- **Converged `crates/wright-actions/src/operations/` 1-to-1 with the 12 CLI commands** (`install/archive`, `db/`, `info/`, `doctor/`) and replaced positional argument lists with typed request structs.
+
+### Removed
+- **Breaking: removed deprecated/consolidated subcommands and embedded web UI.** Dropped `graph --web` (along with `hyper`/`hyper-util`/`http-body-util`/`bytes`), `storage`, `merge`, `package`/`seal`, `check`, `files`, `owner`, `plan`, `history`, `provide`, and `resolve`.
+- **Removed legacy `_sqlx_migrations` and `plan_snapshots` migration bridges**, severing `wright-registry` and `wright-resolve` dependencies on `wright-ledger`.
+
+### Fixed
+- **Multi-output SONAME expansion** by removing `DepRef::to_plan_output`.
+
 ## [5.9.0] - 2026-11-29
 
 ### Added
