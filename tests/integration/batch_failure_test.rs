@@ -168,17 +168,16 @@ runtime_deps = ["batch-slow"]
         "command returned before the sibling finished; stderr: {stderr}"
     );
 
-    // Immediate notice at failure time plus the terminal report headline.
-    let notices = stderr.matches("task 'batch-fail' failed").count();
-    assert!(
-        notices >= 2,
-        "expected an immediate notice and the terminal report, got {notices}; stderr: {stderr}"
+    // Immediate failure record in the append-only ledger plus the closing
+    // `failed` settlement summary (ADR-0068): never duplicated.
+    assert_eq!(
+        stderr.matches("failed      batch-fail").count(),
+        1,
+        "failing task must be recorded once in the ledger; stderr: {stderr}"
     );
-    let first_notice = stderr.find("task 'batch-fail' failed").unwrap();
-    let settlement = stderr.find("for the full trace").unwrap_or(usize::MAX);
     assert!(
-        first_notice < settlement,
-        "immediate notice must precede the terminal report; stderr: {stderr}"
+        stderr.contains("failed      1 failed, 1 blocked"),
+        "closing settlement line must report failed and blocked counts; stderr: {stderr}"
     );
     // The typed diagnostic keeps the stage-log pointer as a structured row.
     assert!(
@@ -211,13 +210,13 @@ fn single_failure_reports_once_and_terminal_is_clean() {
 
     assert!(!output.status.success(), "stderr: {stderr}");
     assert_eq!(
-        stderr.matches("task 'solo-fail' failed").count(),
+        stderr.matches("failed      solo-fail").count(),
         1,
-        "a failure that empties its batch must be reported exactly once; stderr: {stderr}"
+        "a single failure must be reported exactly once in the ledger; stderr: {stderr}"
     );
     assert!(
-        stderr.contains("for the full trace"),
-        "failure report must end with log hint; stderr: {stderr}"
+        stderr.contains("  log       "),
+        "failure report must include its stage log pointer; stderr: {stderr}"
     );
     assert!(
         !stderr.contains("install step timing:"),
@@ -249,9 +248,13 @@ fn build_single_failure_reports_once() {
 
     assert!(!output.status.success(), "stderr: {stderr}");
     assert_eq!(
-        stderr.matches("task 'solo-build-fail' failed").count(),
+        stderr.matches("failed      solo-build-fail").count(),
         1,
-        "a failure that empties its batch must be reported exactly once; stderr: {stderr}"
+        "a single build failure must be reported exactly once; stderr: {stderr}"
+    );
+    assert!(
+        stderr.contains("failed      1 failed"),
+        "closing settlement summary missing; stderr: {stderr}"
     );
 }
 
@@ -271,17 +274,17 @@ fn multiple_batch_failures_are_reported_together() {
         "a failed batch must fail the command; stderr: {stderr}"
     );
     assert!(
-        stderr.contains("2 tasks failed"),
-        "expected the aggregated settlement headline; stderr: {stderr}"
-    );
-    assert!(
-        stderr.contains("  task 'agg-fail-a' failed"),
-        "expected the cause list; stderr: {stderr}"
+        stderr.contains("failed      2 failed"),
+        "expected the aggregated settlement summary; stderr: {stderr}"
     );
     for task in ["agg-fail-a", "agg-fail-b"] {
         assert!(
-            stderr.contains(&format!("task '{task}' failed")),
-            "aggregated report must list {task}; stderr: {stderr}"
+            stderr.contains(&format!("failed      {task}")),
+            "ledger must record {task}; stderr: {stderr}"
+        );
+        assert!(
+            stderr.contains(&format!("  {task}  ")),
+            "closing failure index must list {task}; stderr: {stderr}"
         );
     }
     assert!(

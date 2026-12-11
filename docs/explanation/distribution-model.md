@@ -32,7 +32,7 @@ becomes a special case.
 
 ## Sharing built parts: tolerated, not supported
 
-`wright merge --path /path/to/foo.wright.tar.zst` will install a part built
+`wright install /path/to/foo.wright.tar.zst` will install a part built
 on another machine. Wright does not block this — refusing an explicit
 operator action would be magic in the prohibitive direction
 ([ADR-0004](../adr/0004-no-magic-behavior.md)). But understand what it is:
@@ -51,8 +51,8 @@ not cryptographically attested; it supports inspection, not trust.
 ## Why provenance exists even without distribution
 
 Provenance is not a concession to part-sharing — it serves the local ledger
-first. With it, `wright check` and `wright doctor` can detect drift between
-an installed part and the current plan source, and `wright history` can tie a
+first. With it, `wright doctor` can detect drift between
+an installed part and the current plan source, and `wright info --history` can tie a
 deployment to its exact inputs. A ledger whose entries cannot state their
 origin has a blind spot; this closes it.
 

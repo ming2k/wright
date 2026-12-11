@@ -34,6 +34,9 @@ pub struct CleanRequest<'a> {
     pub keep_snapshots: usize,
     /// Preview without deleting.
     pub dry_run: bool,
+    /// Clean all standard reclaimable buckets (workspaces, stale archives,
+    /// orphaned store entries, cached sources, ledger rotation, and logs).
+    pub all: bool,
 }
 
 impl Default for CleanRequest<'_> {
@@ -50,6 +53,7 @@ impl Default for CleanRequest<'_> {
             keep_builds: 10,
             keep_snapshots: 10,
             dry_run: false,
+            all: false,
         }
     }
 }
@@ -60,9 +64,13 @@ pub async fn execute_clean(
     db_path: &Path,
 ) -> Result<()> {
     let plans = request.plans;
+    let all = request.all;
     let archives = request.archives;
-    let stale = request.stale;
-    let logs = request.logs;
+    let stale = request.stale || all;
+    let logs = request.logs || all;
+    let store = request.store || all;
+    let sources = request.sources || all;
+    let ledger = request.ledger || all;
     let dry_run = request.dry_run;
 
     // The index is only needed to resolve named plans; bulk cleaning skips it.
@@ -93,7 +101,7 @@ pub async fn execute_clean(
 
     // Collect before deleting so --dry-run reports the exact same set.
     let mut workspaces = Vec::<PathBuf>::new();
-    if !stale && !request.store && !request.sources && !request.ledger {
+    if all || (!stale && !store && !sources && !ledger) {
         if manifests.is_empty() {
             workspaces = matching_entries(&config.build.forge_dir, |path, _name| path.is_dir())?;
         } else {
@@ -121,13 +129,13 @@ pub async fn execute_clean(
         Vec::new()
     };
 
-    let store_files = if request.store {
+    let store_files = if store {
         reclaimable_store_entries(&config.general.store_dir, &config.general.parts_dir)
     } else {
         Vec::new()
     };
 
-    let source_files = if request.sources {
+    let source_files = if sources {
         reclaimable_sources(&config.general.source_dir, request.older_than_days)?
     } else {
         Vec::new()
@@ -158,7 +166,7 @@ pub async fn execute_clean(
         }
     };
 
-    let ledger_plan = if request.ledger {
+    let ledger_plan = if ledger {
         plan_ledger(
             &config.general.ledger_dir,
             request.keep_builds,
@@ -185,8 +193,8 @@ pub async fn execute_clean(
                 .chain(ledger_paths.iter()),
         ) + cache_reclaimed;
         crate::cli_action!(
-            "Dry-run",
-            "{} workspace(s), {} archive(s), {} log entry(s), {} store entry(s), {} source(s), {} ledger file(s) would be removed for {target} ({})",
+            "dry-run",
+            "{} workspace(s), {} archive(s), {} log entry(s), {} store entry(s), {} source(s), {} ledger file(s) for {target} ({})",
             workspaces.len(),
             archive_files.len(),
             log_files.len(),
@@ -210,8 +218,8 @@ pub async fn execute_clean(
 
     let mut freed = 0u64;
 
-    if !stale && !workspaces.is_empty() {
-        crate::cli_action!("Cleaning", "build workspaces for {target}");
+    if !workspaces.is_empty() {
+        crate::cli_action!("clean", "build workspaces for {target}");
         freed += freed_bytes(workspaces.iter());
         for path in &workspaces {
             // Mount-aware deletion, identical to `Foundry::clean`.
@@ -220,7 +228,7 @@ pub async fn execute_clean(
     }
 
     if !archive_files.is_empty() {
-        crate::cli_action!("Cleaning", "part archives for {target}");
+        crate::cli_action!("clean", "part archives for {target}");
         freed += freed_bytes(archive_files.iter());
         for path in &archive_files {
             remove_entry(path)?;
@@ -230,7 +238,7 @@ pub async fn execute_clean(
 
     if !log_files.is_empty() {
         crate::cli_action!(
-            "Cleaning",
+            "clean",
             "command logs in {}",
             config.general.logs_dir.display()
         );
@@ -242,7 +250,7 @@ pub async fn execute_clean(
 
     if let Some(plan) = &cache_plan {
         crate::cli_action!(
-            "Cleaning",
+            "clean",
             "cached sources and CAS store entries ({} reclaimed)",
             crate::util::display::format_bytes(plan.reclaimed())
         );
@@ -252,7 +260,7 @@ pub async fn execute_clean(
 
     if !ledger_plan.is_empty() {
         crate::cli_action!(
-            "Cleaning",
+            "clean",
             "audit ledger in {}",
             config.general.ledger_dir.display()
         );
@@ -269,8 +277,9 @@ pub async fn execute_clean(
         }
     }
 
-    crate::cli_output!(
-        "Removed {} workspace(s), {} archive(s), {} log entry(s), {} store entry(s), {} source(s), and {} ledger file(s) ({} reclaimed).",
+    crate::cli_action!(
+        "done",
+        "{} workspace(s), {} archive(s), {} log(s), {} store, {} source(s), {} ledger ({} reclaimed)",
         workspaces.len(),
         archive_files.len(),
         log_files.len(),
@@ -473,7 +482,7 @@ fn plan_ledger(ledger_dir: &Path, keep_builds: usize, keep_snapshots: usize) -> 
         let name = entry.file_name().to_string_lossy().into_owned();
         if entry.file_type().is_file() && name == "builds.jsonl" {
             build_files.push(entry.path().to_path_buf());
-        } else if entry.file_type().is_dir() && (name == "snapshots" || name == "_detached") {
+        } else if entry.file_type().is_dir() && name == "snapshots" {
             snapshot_dirs.push(entry.path().to_path_buf());
         }
     }

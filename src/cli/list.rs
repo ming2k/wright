@@ -23,7 +23,7 @@ procps-ng); multi-output plans and differently named outputs are listed as `plan
 optics:flux, networkmanager:libnm). --json always emits the full `plan:output` target field.
 An optional TARGET uses the universal plan/output identifier (`plan`, `plan:*`, `output`, or
 `plan:output`) to narrow the rows before projection. Use --plan-only or --part-only to project
-output to a single namespace (suitable for piping), -f/--filter to apply resource access graph
+output to a single namespace (suitable for piping), --filter to apply resource access graph
 (RAG) query filters (e.g. leaf, orphan, provided, deps(target)), -l/--long to add origin,
 version, release, and architecture, or --json for machine-readable records.";
 
@@ -47,14 +47,11 @@ pub struct ListArgs {
     #[arg(long)]
     pub part_only: bool,
     /// Filter nodes by resource access graph / DAG relation query (e.g. leaf, orphan, provided)
-    #[arg(long, short = 'f')]
+    #[arg(long)]
     pub filter: Option<String>,
     /// Emit a machine-readable JSON array of records
     #[arg(long)]
     pub json: bool,
-    /// Alternate root directory to query
-    #[arg(long)]
-    pub root: Option<std::path::PathBuf>,
 }
 
 #[cfg(with_handlers)]

@@ -227,7 +227,7 @@ impl TaskFailure {
     /// Settle one failure. A typed diagnostic keeps its own headline
     /// (package/phase) and gains the task identity as a note; generic errors
     /// retain the `task 'x' failed` context wrapper.
-    fn into_legacy_error(self) -> WrightError {
+    fn into_single_error(self) -> WrightError {
         let TaskFailure {
             task,
             panicked,
@@ -281,7 +281,7 @@ impl BatchFailures {
     ) -> Result<()> {
         match failures.len() {
             0 => Ok(()),
-            1 => Err(failures.pop().unwrap().into_legacy_error()),
+            1 => Err(failures.pop().unwrap().into_single_error()),
             _ => Err(Self {
                 batch_num,
                 total_batches,
@@ -342,7 +342,7 @@ mod tests {
     }
 
     #[test]
-    fn settle_with_one_failure_keeps_legacy_report() {
+    fn settle_with_one_failure_unwraps_single_error() {
         let err = BatchFailures::settle(1, 3, vec![failure("bison")]).unwrap_err();
         assert_eq!(err.to_string(), "task 'bison' failed: forge error: boom");
         // …while the chain stays structured for the terminal report.
@@ -350,7 +350,7 @@ mod tests {
     }
 
     #[test]
-    fn settle_with_one_panic_keeps_legacy_report() {
+    fn settle_with_one_panic_unwraps_single_error() {
         let err = BatchFailures::settle(
             1,
             1,

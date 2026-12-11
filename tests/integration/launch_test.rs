@@ -490,7 +490,7 @@ async fn registers_provides() {
     .await
     .unwrap();
 
-    let db = InstalledDb::open(&db_path, None).await.unwrap();
+    let db = InstalledDb::open(&db_path).await.unwrap();
     let linux = db.get_part("linux").await.unwrap().expect("linux part");
     assert_eq!(linux.origin, wright::database::Origin::External);
     assert_eq!(
@@ -864,7 +864,7 @@ async fn host_database_state_does_not_leak_into_launch_resolution() {
 
     // Simulate the trap: the host already satisfies the plan name. A target
     // launch must ignore that state and install into the empty target.
-    let host_db = InstalledDb::open(&config.general.db_path, None)
+    let host_db = InstalledDb::open(&config.general.db_path)
         .await
         .unwrap();
     host_db
@@ -1207,7 +1207,7 @@ async fn exact_and_prune_make_the_folio_closed_world() {
         .unwrap();
     assert!(!root_dir.join("usr/share/keep-a").exists());
     assert!(root_dir.join("usr/share/keep-b").exists());
-    let db = InstalledDb::open(&db_path, None).await.unwrap();
+    let db = InstalledDb::open(&db_path).await.unwrap();
     assert!(
         db.get_part("stale-provide").await.unwrap().is_none(),
         "prune must also remove stale external provides"

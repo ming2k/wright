@@ -14,7 +14,6 @@ sha2 = "0.10"
 thiserror = "2"
 tracing = "0.1"
 wright-config = { path = "../wright-config" }
-wright-ledger = { path = "../wright-ledger" }
 wright-model = { path = "../wright-model" }
 wright-part = { path = "../wright-part" }
 wright-plan = { path = "../wright-plan" }

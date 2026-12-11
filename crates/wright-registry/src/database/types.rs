@@ -61,9 +61,9 @@ pub enum Origin {
     Dependency,
     Forge,
     Manual,
-    /// Registered with `wright provide` — provided by the host system, not built
+    /// Registered with `wright db provide` — provided by the host system, not built
     /// or installed by wright. Has no filesystem footprint; managed exclusively
-    /// via `wright provide` / `wright remove`.
+    /// via `wright db provide` / `wright remove`.
     External,
 }
 

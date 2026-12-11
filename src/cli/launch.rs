@@ -61,10 +61,6 @@ pub struct LaunchArgs {
     #[arg(long)]
     pub no_cache: bool,
 
-    /// Target root directory to fill (required, e.g. /mnt/new).
-    #[arg(long, required = true, value_name = "DIR")]
-    pub root: Option<PathBuf>,
-
     /// Permit a plain directory that is not a mount point (image staging and
     /// tests). Production targets should be mounted first.
     #[arg(long)]

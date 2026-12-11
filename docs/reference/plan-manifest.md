@@ -53,7 +53,7 @@ When `version` is omitted:
 
 ## Plan-Level Dependencies
 
-Declared as top-level fields; affect build planning and `wright resolve`.
+Declared as top-level fields; affect build planning and `wright info --deps`/`--rdeps`.
 
 | Field | Type | Description |
 |-------|------|-------------|

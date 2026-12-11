@@ -1,7 +1,7 @@
 ---
 id: ADR-0043
 title: "The registry is a derived index; maintenance measures, snapshots, rebuilds, and reclaims"
-status: proposed
+status: accepted
 date: 2026-09-23
 ---
 

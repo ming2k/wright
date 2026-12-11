@@ -6,37 +6,28 @@ This tutorial walks you through the core Wright workflows after you have complet
 
 Wright is source-first:
 
-- `wright build` manufactures staging and output directories from plans.
-- `wright package` slices staging into output directories and creates archives.
-- `wright merge` applies packaged plan outputs to the live system.
+- `wright build` manufactures staging directories from plans (pass `--seal` to create `.wright.tar.zst` archives).
+- `wright install` resolves, builds, seals, and deploys plans onto the live system (or deploys pre-built archives directly with `--no-build` or `.wright.tar.zst` paths).
 
-## Build Your First Part
-
-```bash
-wright build hello
-```
-
-This builds the `hello` plan into a staging directory.
-
-## Package the Build
+## Build and Seal Your First Part
 
 ```bash
-wright package hello
+wright build --seal hello
 ```
 
-This re-slices `staging/` into `outputs/` according to the plan's `[[output]]` rules (if any) and creates `.wright.tar.zst` archives. Use `--force` to re-slice even when `outputs/` already exists.
+This builds the `hello` plan into a staging directory, slices `staging/` into `outputs/` according to `[[output]]` rules (if any), and seals `.wright.tar.zst` archives into `parts_dir`.
 
 ## Resolve and Build
 
-`wright build` builds exactly what it receives. To automatically add missing dependencies:
+`wright build` builds the targets and their build/link dependencies. To build a specific dependency subset from a query:
 
 ```bash
-wright resolve hello --deps --match=outdated | wright build
+wright info hello --deps --match=outdated | wright build
 ```
 
 ## Lint a Plan
 
-Validate a plan's syntax and dependency graph before building:
+Validate a plan's syntax and dependency graph statically before building:
 
 ```bash
 wright lint hello
@@ -52,7 +43,7 @@ wright build zlib --checksum
 
 ## Apply Plans to the Live System
 
-`wright install` is the preferred plan-driven combo command. It resolves targets, adds missing or outdated dependencies, builds each wave, and installs or upgrades each wave before continuing:
+`wright install` is the primary source-first command. It resolves targets, pulls in missing dependencies, builds what is needed, and deploys cleanly:
 
 ```bash
 wright install hello
@@ -61,10 +52,10 @@ wright install ./plans/bash
 wright install hello --dry-run
 ```
 
-## Install and Upgrade
+## Deploy Pre-Built Archives and Upgrade
 
 ```bash
-wright merge hello
+wright install --no-build hello
 wright upgrade hello
 wright upgrade all
 ```
@@ -75,10 +66,10 @@ wright upgrade all
 wright remove nginx
 wright remove --cascade nginx
 wright list --filter orphan
-wright resolve nginx --tree --rdeps
+wright info nginx --tree --rdeps
 wright list --long
-wright files nginx
-wright check nginx
+wright info nginx --files
+wright doctor nginx
 wright doctor
 ```
 
@@ -94,12 +85,11 @@ wright clean --stale
 
 ## Typical Workflows
 
-### First Build
+### Separated Build and Deploy
 
 ```bash
-wright build hello
-wright package hello
-wright merge hello
+wright build --seal hello
+sudo wright install --no-build hello
 ```
 
 ### Source-First Maintenance
@@ -112,8 +102,7 @@ wright upgrade all
 ### Explicit Rebuild Scope
 
 ```bash
-wright resolve openssl --rdeps=all --rdeps-depth=0 | wright build --force
-wright resolve openssl --rdeps=all --rdeps-depth=0 | wright package
+wright info openssl --rdeps=all --rdeps-depth=0 | wright build --force --seal
 wright upgrade openssl
 ```
 

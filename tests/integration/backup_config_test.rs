@@ -630,7 +630,7 @@ async fn test_reindex_preserves_backup_config_on_subsequent_remove() {
     // Rebuild the registry from parts_dir (as `wright doctor --reindex` does).
     let mut cfg = GlobalConfig::default();
     cfg.general.parts_dir = parts_dir.path().to_path_buf();
-    wright::operations::dbadmin::execute_reindex(&cfg, root.path(), &db, false, false, false)
+    wright::operations::db::execute_repair(&cfg, root.path(), Some(&db), false, false, false)
         .await
         .unwrap();
 

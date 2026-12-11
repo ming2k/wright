@@ -16,10 +16,6 @@ pub enum ImageFormatArg {
 
 #[derive(Args, Debug)]
 pub struct ImageArgs {
-    /// Launched staging root to package (must contain var/lib/wright/system.toml).
-    #[arg(long, required = true, value_name = "DIR")]
-    pub root: PathBuf,
-
     /// Output image path.
     #[arg(long, required = true, value_name = "FILE")]
     pub output: PathBuf,
@@ -58,13 +54,13 @@ pub struct ImageArgs {
 }
 
 #[cfg(with_handlers)]
-pub async fn run(args: ImageArgs) -> Result<()> {
+pub async fn run(args: ImageArgs, root: PathBuf) -> Result<()> {
     let format = match args.format {
         ImageFormatArg::Squashfs => ImageFormat::Squashfs,
         ImageFormatArg::Iso => ImageFormat::Iso,
     };
     let outcome = execute_image(ImageRequest {
-        root: args.root,
+        root,
         output: args.output,
         format,
         label: args.label,

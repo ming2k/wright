@@ -131,7 +131,7 @@ fn default_general() -> GeneralConfig {
         } else {
             default_source_dir()
         },
-        // by default so `wright resolve ... | sudo wright build ...` consult the
+        // by default so `wright info --deps ... | sudo wright build ...` consult the
         // same installation state. Per-user overrides can still point db_path
         // elsewhere explicitly.
         db_path: default_db_path(),

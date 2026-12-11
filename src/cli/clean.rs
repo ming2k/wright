@@ -14,18 +14,18 @@ Examples:
   wright clean --store            # Delete CAS store entries linked to no archive
   wright clean --sources          # Delete cached source files
   wright clean --ledger --keep-builds 5
-  wright clean --logs -n          # Preview log cleanup with byte totals";
+  wright clean --logs -n          # Preview log cleanup with byte totals
+  wright clean --all -n           # Preview all reclaimable local storage";
 
 #[derive(Args)]
 #[command(
-    long_about = "Reclaim disk space across every location Wright owns (ADR-0043).\n\n\
+    long_about = "Reclaim disk space across every local workspace and cache Wright owns (ADR-0043, ADR-0069).\n\n\
                   By default only build workspaces are removed: all of them, or those \
                   of the named plans. Each flag adds one location with its own \
-                  predicate; combine them freely. `--stale` is archive-retention \
-                  mode: it removes only superseded (non-latest) archive versions of \
-                  each (plan, output) pair.\n\n\
-                  Every dry run reports reclaimed bytes. `wright storage` shows the same \
-                  locations and the flag that reclaims each.",
+                  predicate; combine them freely, or pass `--all` to cover every \
+                  reclaimable bucket (workspaces, stale archives, orphaned CAS store \
+                  entries, cached sources, ledger rotation, and logs).\n\n\
+                  Every dry run (`-n`) reports exact reclaimable byte totals.",
     after_help = WRIGHT_CLEAN_AFTER_HELP
 )]
 pub struct CleanArgs {
@@ -72,6 +72,11 @@ pub struct CleanArgs {
     #[arg(long)]
     pub logs: bool,
 
+    /// Clean all standard reclaimable buckets (workspaces, stale archives,
+    /// orphaned store entries, cached sources, ledger rotation, and logs)
+    #[arg(long, conflicts_with_all = ["archives", "stale", "store", "sources", "ledger", "logs"])]
+    pub all: bool,
+
     /// Preview what would be deleted, with byte totals, without removing anything
     #[arg(long, short = 'n')]
     pub dry_run: bool,
@@ -114,6 +119,7 @@ pub async fn run(args: CleanArgs, ctx: &Context<'_>) -> Result<()> {
             keep_builds: args.keep_builds,
             keep_snapshots: args.keep_snapshots,
             dry_run: args.dry_run,
+            all: args.all,
         },
         ctx.config(),
         &ctx.db_path,

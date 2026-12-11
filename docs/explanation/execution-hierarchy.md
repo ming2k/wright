@@ -100,8 +100,8 @@ count (when locks are held), applies variable substitution, logs to
 
 | Command | Tier engaged |
 |---------|-------------|
-| `wright build` | Build step only (Foundry: Charge + Forge + Mold) |
-| `wright merge` | Deploy (from existing archive) |
+| `wright build` | Build step only (Foundry: Charge + Forge + Mold; optional `--seal`) |
+| `wright install --no-build` / `wright install <archive>` | Deploy (from existing archive) |
 | `wright install` | Full Delivery (resolve + build + seal + deploy, wave by wave) |
 | `wright launch` | Full Delivery on a fresh root |
 | `wright image` | Packaging a launched root (no build or deploy) |

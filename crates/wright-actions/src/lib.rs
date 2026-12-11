@@ -11,7 +11,6 @@ pub use wright_sandbox::cancellation;
 pub mod action;
 pub mod error;
 pub mod foundry;
-pub mod graph;
 pub mod identify;
 pub mod ledger;
 pub mod operations;

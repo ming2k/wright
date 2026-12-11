@@ -204,22 +204,22 @@ script = "install -Dm644 upstream-*/a.txt ${{STAGING_DIR}}/etc/payload"
     let (ok, stdout, stderr) = wright(&config, &["build", "git-pkg", "--dry-run"]);
     assert!(ok, "build dry run failed: stdout={stdout} stderr={stderr}");
     assert!(
-        stderr.contains("batch 1"),
+        stderr.contains("git-pkg") && stderr.contains("dry-run     1 plan"),
         "a dry run must resolve the execution plan on stderr: {stderr}"
     );
     assert!(unrelated_source.exists() && unrelated_store.exists());
 
-    // 3b. `--no-cache --dry-run` reports the purge and resolves the real batch
-    //     plan, but deletes nothing.
+    // 3b. `--no-cache --dry-run` reports the purge and resolves the real build
+    //     preview, but deletes nothing.
     let (ok, stdout, stderr) = wright(&config, &["build", "git-pkg", "--no-cache", "--dry-run"]);
     assert!(ok, "cold dry run failed: stdout={stdout} stderr={stderr}");
     assert!(
-        format!("{stdout}{stderr}").contains("would purge"),
+        format!("{stdout}{stderr}").contains("purge       "),
         "expected a purge preview: stdout={stdout} stderr={stderr}"
     );
     assert!(
-        stderr.contains("batch 1"),
-        "a dry run must resolve the execution plan on stderr, not just echo targets: {stderr}"
+        stderr.contains("git-pkg") && stderr.contains("fetch..staging") && stderr.contains("dry-run     1 plan"),
+        "a cold dry run must resolve the execution plan on stderr: {stderr}"
     );
     assert!(
         unrelated_source.exists(),

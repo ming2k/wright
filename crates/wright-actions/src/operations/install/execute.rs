@@ -29,13 +29,12 @@ use super::request::InstallRequest;
 use crate::operations::cache_purge;
 use crate::util::panel::ResolutionRow;
 use crate::util::progress::{
-    PipelineViewportGuard, ViewportPlanSpec, ViewportWaveSpec, viewport_activate_wave,
-    viewport_fail_plan, viewport_finish_node, viewport_finish_plan, viewport_inhibit_plan,
-    viewport_set_cached, viewport_start_node,
+    LiveDeckGuard, deck_fail_plan, deck_finish_node, deck_finish_plan, deck_inhibit_plan,
+    deck_start_node,
 };
 use crate::util::timing::WorkflowTiming;
 use wright_model::pipeline::{
-    CausalOrigin, InstallRoute, PipelineNode, PlanOutcome, ResolutionGroup,
+    CausalOrigin, DepKind, ExecutionRange, PipelineNode, PlanOutcome, ResolutionGroup,
 };
 
 /// Extract the pre-update ABI of an installed plan from its currently deployed files.
@@ -256,7 +255,7 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
     // part of the predicted state, but writing them here would turn a preview
     // into a mutation before the dry-run branch is reached.
     if !dry_run {
-        register_folio_assumptions(config, db_path, &expansion.provides).await?;
+        register_folio_assumptions(db_path, &expansion.provides).await?;
     }
 
     let (target_policies, dep_policies) = if match_policies.is_empty() {
@@ -334,15 +333,15 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
     let plan = create_execution_plan(config, build_set, &build_opts, deps | rdeps)
         .map_err(|e| WrightError::context("create_execution_plan", e))?;
 
-    let total_packages = plan.build_set().len();
     let total_batches = plan.batches().len();
 
     resolve_step.success();
 
-    // Resolve each plan's install route before the confirmation prompt so the
-    // `Resolving dependencies` table can show `cached` vs `source` (ADR-0062).
-    // The fingerprints are reused by the execution phase. A cold build defers
-    // them until after its purge (ADR-0057), so every plan reports `source`.
+    // Resolve each plan's CAS hit status before the confirmation prompt so the
+    // preview table can report exact start..end ranges (`deploy`,
+    // `compile..deploy`, `fetch..deploy`, ADR-0068). The fingerprints are
+    // reused by the execution phase; a cold build defers them until after its
+    // purge (ADR-0057).
     let foundry = Arc::new(Foundry::new(config.clone()));
     let build_cache = BuildCache::new(config.general.store_dir.clone());
     let precomputed_fps = if no_cache {
@@ -355,13 +354,11 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
         _ => HashSet::new(),
     };
 
-    // ── Stage 1: Resolving dependencies ─────────────────────────────
-    // Show the resolved change set grouped into Targets / Dependencies /
-    // Dependents. The confirmation prompt is interactive-only; `--yes` and
-    // non-TTY stdin skip it, and confirming erases the prompt line in place.
+    // ── Preview & Confirmation (ADR-0068) ───────────────────────────
     let resolution_rows = if dry_run || !quiet {
         build_resolution_rows(
             &plan,
+            &foundry,
             &explicit_plan_names,
             &resolved_groups,
             &resolved_origins,
@@ -369,6 +366,9 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
             &rebuild_reasons,
             &rebuild_triggers,
             &display_cached,
+            force,
+            clean,
+            no_cache,
             db_path,
         )
         .await
@@ -376,18 +376,19 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
         Vec::new()
     };
     if !quiet || dry_run {
+        if no_cache {
+            let keep = cache_purge::keep_entries(config, &plan)?;
+            let purge = cache_purge::plan(config, db_path, &keep, &config.general.parts_dir)?;
+            crate::cli_action!("purge", "{}", cache_purge::summary(&purge));
+        }
         let interactive =
             !dry_run && std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
         let prompt = interactive && !assume_yes;
-        for line in crate::util::panel::format_resolution_report(&resolution_rows, verbose > 0) {
+        for line in crate::util::panel::format_resolution_report(&resolution_rows) {
             crate::cli_output!("{line}");
         }
         if prompt {
-            crate::cli_output!("");
-            let prompt_line = crate::util::panel::format_confirmation_prompt(
-                resolution_rows.len(),
-                total_batches,
-            );
+            let prompt_line = crate::util::panel::format_confirmation_prompt(&resolution_rows);
             crate::util::progress::term_print(&prompt_line);
             let mut answer = String::new();
             match std::io::stdin().read_line(&mut answer) {
@@ -400,13 +401,11 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
                 }
                 Ok(_) => {
                     if answer.trim().to_ascii_lowercase().starts_with('n') {
-                        crate::cli_output!("");
                         crate::cli_output!("Transaction cancelled.");
                         return Err(WrightError::ForgeError(
                             "installation cancelled by user".into(),
                         ));
                     }
-                    crate::util::term::erase_previous_lines_if_tty(2);
                 }
                 Err(error) => {
                     crate::cli_output!("");
@@ -422,7 +421,7 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
         }
     }
 
-    // Pre-render every batch's task list once for dry-run and debug logging.
+    // Pre-render every batch's task list once for debug logging.
     let batch_entries: Vec<Vec<String>> = plan
         .batches()
         .iter()
@@ -452,22 +451,10 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
     }
 
     if dry_run {
-        // Preview only: the plan above is fully resolved, so report the exact
-        // transaction and stop before any purge/forge/seal/deploy side effects.
-        if no_cache {
-            let keep = cache_purge::keep_entries(config, &plan)?;
-            let purge = cache_purge::plan(config, db_path, &keep, &config.general.parts_dir)?;
-            crate::cli_action!("Dry-run", "would purge {}", cache_purge::summary(&purge));
-        }
-        crate::cli_output!("[dry-run] install -> {}", root_dir.display());
         crate::cli_output!(
-            "[dry-run] would forge and deploy {} package(s) across {} batch(es):",
-            total_packages,
-            total_batches
+            "{}",
+            crate::util::panel::format_dry_run_summary(&resolution_rows)
         );
-        for (idx, entries) in batch_entries.iter().enumerate() {
-            crate::cli_output!("  batch {}: {}", idx + 1, entries.join(", "));
-        }
         return Ok(());
     }
 
@@ -482,7 +469,7 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
     let configure_lock = Arc::new(Semaphore::new(1));
     let compile_lock = Arc::new(Semaphore::new(resources.total_cpus));
 
-    let db = InstalledDb::open(db_path, Some(&crate::ledger::dir(config, Some(db_path))))
+    let db = InstalledDb::open(db_path)
         .await
         .map_err(|e| WrightError::context("open database", e))?;
     let ledger_dir = crate::ledger::dir(config, Some(db_path));
@@ -576,15 +563,14 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
 
     prepare_step.success();
 
-    // ── Stage 2: Executing (Wave Pipeline Viewport + Parallel Pre-Fetch) ──
-    let wave_specs = build_viewport_wave_specs(
-        &plan,
-        &all_cas_hit_tasks,
-        &rebuild_triggers,
-        &rebuild_reasons,
-        &resolved_groups,
-    );
-    let mut viewport_guard = PipelineViewportGuard::begin(wave_specs, quiet);
+    // ── Execution (Append-Only Ledger + Live Deck + Parallel Pre-Fetch) ──
+    let total_unique_plans = plan
+        .build_set()
+        .iter()
+        .map(|t| BuildExecutionPlan::task_base_name(t))
+        .collect::<HashSet<_>>()
+        .len();
+    let mut deck_guard = LiveDeckGuard::begin(total_unique_plans, quiet);
 
     // Spawn cross-wave parallel source pre-fetch tasks for non-cached plans in
     // future waves (wave_idx >= 1), bounded by Foundry's network_pool semaphore.
@@ -617,14 +603,11 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
                 let Some(plan_dir) = plan_path.parent().map(Path::to_path_buf) else {
                     return;
                 };
-                viewport_start_node(&base, PipelineNode::Fetch);
-                if foundry_clone
+                deck_start_node(&base, PipelineNode::Fetch);
+                let _ = foundry_clone
                     .prefetch_sources(&manifest, &plan_dir, no_cache_flag)
-                    .await
-                    .is_ok()
-                {
-                    viewport_finish_node(&base, PipelineNode::Fetch);
-                }
+                    .await;
+                deck_finish_node(&base, PipelineNode::Fetch);
             }));
         }
         if !handles.is_empty() {
@@ -680,8 +663,6 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
             }
         }
 
-        viewport_activate_wave(batch_idx);
-
         let active_tasks: Vec<String> = batch
             .iter()
             .filter(|t| !inhibited_tasks.contains(BuildExecutionPlan::task_base_name(t)))
@@ -736,7 +717,6 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
                     if all_in_cas && !part_names.is_empty() {
                         info!(event = "cas.hit", plan_name = %base, "Using cached build");
                         debug!(event = "cas.found", plan_name = %base, "Found in cache");
-                        viewport_set_cached(&base, true);
                         cas_hit_bases.insert(base);
                     }
                 }
@@ -854,12 +834,9 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
             match joined {
                 Ok((task, Ok(()))) => {
                     let base = BuildExecutionPlan::task_base_name(&task);
-                    viewport_finish_node(base, PipelineNode::Build);
+                    deck_finish_node(base, PipelineNode::Build);
                 }
                 Ok((task, Err(error))) => {
-                    // A build failing because we reaped it on Ctrl-C is a
-                    // cancellation, not a genuine build error — swallow it
-                    // in favour of the single cancellation outcome below.
                     if *cancel_rx.borrow() {
                         cancelled = true;
                         continue;
@@ -878,14 +855,8 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
                     } else {
                         PipelineNode::Fetch
                     };
-                    viewport_fail_plan(base, failed_node, drilldown);
-                    // Announce immediately only while siblings are still
-                    // running; when this failure empties the batch the
-                    // terminal failure report follows at once, so a notice
-                    // would print the same failure twice.
-                    if pending > 0 {
-                        crate::util::diagnostic::report_task_failure(&task, false, &error);
-                    }
+                    deck_fail_plan(base, failed_node, drilldown);
+                    let _ = pending;
                     failures.push(TaskFailure::failed(task, error));
                 }
                 Err(join_error) => {
@@ -893,8 +864,6 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
                         cancelled = true;
                         continue;
                     }
-                    // A panicked task never produced its name pairing;
-                    // recover the name from the spawn registry.
                     let task = task_ids
                         .remove(&join_error.id())
                         .unwrap_or_else(|| "<unknown>".to_string());
@@ -902,10 +871,7 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
                     let err_obj = WrightError::ForgeError(join_error.to_string());
                     let drilldown =
                         crate::util::diagnostic::extract_stage_failure_drilldown(&err_obj);
-                    viewport_fail_plan(base, PipelineNode::Build, drilldown);
-                    if pending > 0 {
-                        crate::util::diagnostic::report_task_failure(&task, true, &join_error);
-                    }
+                    deck_fail_plan(base, PipelineNode::Build, drilldown);
                     failures.push(TaskFailure::panicked(task, err_obj));
                 }
             }
@@ -920,7 +886,16 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
             if cancelled {
                 return Err(WrightError::Cancelled);
             }
-            viewport_guard.finish_with_summary(timing.elapsed());
+            let blocked = plan
+                .batches()
+                .iter()
+                .skip(batch_idx + 1)
+                .flat_map(|b| b.iter())
+                .map(|t| BuildExecutionPlan::task_base_name(t))
+                .filter(|base| !inhibited_tasks.contains(*base))
+                .collect::<HashSet<_>>()
+                .len();
+            deck_guard.finish(timing.elapsed(), blocked);
             BatchFailures::settle(batch_idx + 1, total_batches, failures)?;
         }
 
@@ -963,7 +938,7 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
         bail_if_cancelled!();
         for base in &bases_in_batch {
             bail_if_cancelled!();
-            viewport_start_node(base, PipelineNode::Seal);
+            deck_start_node(base, PipelineNode::Seal);
             let plan_path = plan
                 .plan_path_for_task(base)
                 .or_else(|| plan.plan_path_for_task(&format!("{}:bootstrap", base)))
@@ -974,7 +949,7 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
             crate::seal::package_manifest(&manifest, config, false, force || no_cache)
                 .await
                 .map_err(|e| WrightError::context(format!("seal {}", base), e))?;
-            viewport_finish_node(base, PipelineNode::Seal);
+            deck_finish_node(base, PipelineNode::Seal);
 
             // Store freshly-sealed parts in CAS. Volatile plans are not stored:
             // a key that cannot be trusted to change when the inputs change
@@ -1051,7 +1026,7 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
                                     }
                                 }
                                 for item in &newly_inhibited {
-                                    viewport_inhibit_plan(item);
+                                    deck_inhibit_plan(item);
                                 }
                                 if !newly_inhibited.is_empty() {
                                     info!(
@@ -1137,7 +1112,7 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
                                             }
                                         }
                                         for item in &newly_inhibited {
-                                            viewport_inhibit_plan(item);
+                                            deck_inhibit_plan(item);
                                         }
                                     }
                                     _ => {
@@ -1164,9 +1139,9 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
         let deploy_step = timing.step("deploy");
         bail_if_cancelled!();
         if !bases_in_batch.is_empty() || !cas_hit_bases.is_empty() {
-            // Restore CAS parts for bases with CAS hits.
+            // Publish CAS parts for bases with CAS hits.
             for base in &cas_hit_bases {
-                viewport_start_node(base, PipelineNode::Restore);
+                deck_start_node(base, PipelineNode::Deploy);
                 if let Some(fp) = plan_fps.get(base) {
                     let plan_path = plan
                         .plan_path_for_task(base)
@@ -1229,7 +1204,6 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
                         }
                     }
                 }
-                viewport_finish_node(base, PipelineNode::Restore);
             }
 
             let mut archive_paths: Vec<PathBuf> = Vec::new();
@@ -1304,10 +1278,10 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
 
             if !archive_paths.is_empty() {
                 for base in &bases_in_batch {
-                    viewport_start_node(base, PipelineNode::Deploy);
+                    deck_start_node(base, PipelineNode::Deploy);
                 }
                 for base in &cas_hit_bases {
-                    viewport_start_node(base, PipelineNode::Deploy);
+                    deck_start_node(base, PipelineNode::Deploy);
                 }
 
                 // Mark delivery as READY (all forge+seal done) before applying.
@@ -1350,26 +1324,11 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
                 match result {
                     Ok(()) => {
                         for base in &bases_in_batch {
-                            let is_rebuilt = matches!(
-                                rebuild_reasons.get(base),
-                                Some(
-                                    crate::resolve::RebuildReason::LinkDependency
-                                        | crate::resolve::RebuildReason::Transitive
-                                )
-                            ) || matches!(
-                                resolved_groups.get(base),
-                                Some(ResolutionGroup::Dependents)
-                            );
-                            let outcome = if is_rebuilt {
-                                PlanOutcome::Rebuilt
-                            } else {
-                                PlanOutcome::Built
-                            };
-                            viewport_finish_plan(base, outcome);
+                            deck_finish_plan(base, PlanOutcome::Built);
                         }
                         for base in &cas_hit_bases {
                             if !bases_in_batch.contains(base) {
-                                viewport_finish_plan(base, PlanOutcome::Restored);
+                                deck_finish_plan(base, PlanOutcome::Deployed);
                             }
                         }
                     }
@@ -1382,13 +1341,12 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
                 }
             }
         }
-        // Any bootstrap-only task in this batch that didn't enter bases_in_batch
-        // or cas_hit_bases finishes its wave row as Built.
+        // Any bootstrap-only task in this batch finishes as Built.
         for task in &active_tasks {
             if task.ends_with(":bootstrap") {
                 let base = BuildExecutionPlan::task_base_name(task);
                 if !bases_in_batch.iter().any(|b| b == base) && !cas_hit_bases.contains(base) {
-                    viewport_finish_plan(task, PlanOutcome::Built);
+                    deck_finish_plan(task, PlanOutcome::Built);
                 }
             }
         }
@@ -1401,8 +1359,8 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
     wright_registry::delivery::complete_delivery(&db, tx_id).await?;
     let _ = wright_registry::delivery::cleanup_delivery(&db, tx_id).await;
 
-    // ── Stage 3: Summary ────────────────────────────────────────────
-    viewport_guard.finish_with_summary(timing.elapsed());
+    // ── Closing summary ─────────────────────────────────────────────
+    deck_guard.finish(timing.elapsed(), 0);
 
     Ok(())
 }
@@ -1444,104 +1402,13 @@ fn compute_cas_hits(
     hits
 }
 
-/// Build the per-wave specifications for the `Executing` viewport, including
-/// cached status and the primary upstream blocker for each plan in waves > 0.
-fn build_viewport_wave_specs(
-    plan: &BuildExecutionPlan,
-    cas_hits: &HashSet<String>,
-    rebuild_triggers: &HashMap<String, String>,
-    rebuild_reasons: &HashMap<String, crate::resolve::RebuildReason>,
-    resolved_groups: &HashMap<String, ResolutionGroup>,
-) -> Vec<ViewportWaveSpec> {
-    let batches = plan.batches();
-    let mut wave_bases: Vec<Vec<String>> = Vec::with_capacity(batches.len());
-    let mut specs = Vec::with_capacity(batches.len());
-
-    for (wave_idx, batch) in batches.iter().enumerate() {
-        let mut seen = HashSet::new();
-        let mut plans = Vec::new();
-        let mut bases_this_wave = Vec::new();
-
-        for task in batch {
-            let base = BuildExecutionPlan::task_base_name(task).to_string();
-            if !seen.insert(base.clone()) {
-                continue;
-            }
-            bases_this_wave.push(base.clone());
-            let is_cached = cas_hits.contains(task) || cas_hits.contains(&base);
-            let is_rebuild = matches!(
-                rebuild_reasons.get(&base),
-                Some(
-                    crate::resolve::RebuildReason::LinkDependency
-                        | crate::resolve::RebuildReason::Transitive
-                )
-            ) || matches!(
-                resolved_groups.get(&base),
-                Some(ResolutionGroup::Dependents)
-            );
-            let nodes = if is_cached {
-                PipelineNode::CACHED_INSTALL_CHAIN.to_vec()
-            } else {
-                PipelineNode::SOURCE_INSTALL_CHAIN.to_vec()
-            };
-            let blocker = if wave_idx == 0 {
-                None
-            } else {
-                find_primary_blocker(plan, task, &base, wave_idx, &wave_bases, rebuild_triggers)
-            };
-            plans.push(ViewportPlanSpec {
-                name: base,
-                nodes,
-                blocker,
-                is_rebuild,
-                is_cached,
-            });
-        }
-        wave_bases.push(bases_this_wave);
-        specs.push(ViewportWaveSpec { plans });
-    }
-    specs
-}
-
-fn find_primary_blocker(
-    plan: &BuildExecutionPlan,
-    task: &str,
-    base: &str,
-    wave_idx: usize,
-    wave_bases: &[Vec<String>],
-    rebuild_triggers: &HashMap<String, String>,
-) -> Option<String> {
-    let deps: Vec<String> = plan
-        .deps_for_task(task)
-        .iter()
-        .map(|d| BuildExecutionPlan::task_base_name(d).to_string())
-        .collect();
-
-    // Prefer a direct dependency or rebuild trigger in the immediately preceding wave.
-    for prev_idx in (0..wave_idx).rev() {
-        let prev = &wave_bases[prev_idx];
-        for dep in &deps {
-            if prev.contains(dep) {
-                return Some(dep.clone());
-            }
-        }
-        if let Some(trigger) = rebuild_triggers.get(base)
-            && prev.contains(trigger)
-        {
-            return Some(trigger.clone());
-        }
-    }
-
-    wave_bases
-        .get(wave_idx.saturating_sub(1))
-        .and_then(|w| w.first().cloned())
-}
-
-/// Build the `Resolving dependencies` rows (`Targets`, `Dependencies`, `Dependents`),
-/// preserving DFS dependency order and positive causal chains (`ADR-0061`).
+/// Build the flat 4-column preview rows (ADR-0068), preserving DFS order and
+/// computing each plan's exact start-to-end execution range from CAS and forge
+/// checkpoints.
 #[allow(clippy::too_many_arguments)]
 async fn build_resolution_rows(
     plan: &BuildExecutionPlan,
+    foundry: &Foundry,
     explicit_plan_names: &HashSet<String>,
     resolved_groups: &HashMap<String, ResolutionGroup>,
     resolved_origins: &HashMap<String, CausalOrigin>,
@@ -1549,6 +1416,9 @@ async fn build_resolution_rows(
     rebuild_reasons: &HashMap<String, crate::resolve::RebuildReason>,
     rebuild_triggers: &HashMap<String, String>,
     cached_tasks: &HashSet<String>,
+    force: bool,
+    clean: bool,
+    no_cache: bool,
     db_path: &Path,
 ) -> Vec<ResolutionRow> {
     let old_db = wright_registry::database::ReadOnlyDb::open_read_only(db_path)
@@ -1578,10 +1448,13 @@ async fn build_resolution_rows(
 
     let mut rows = Vec::with_capacity(ordered_bases.len());
     for base in ordered_bases {
-        let new_version = plan
+        let plan_path = plan
             .plan_path_for_task(&base)
-            .or_else(|| plan.plan_path_for_task(&format!("{}:bootstrap", base)))
-            .and_then(|path| PlanManifest::from_file(path).ok())
+            .or_else(|| plan.plan_path_for_task(&format!("{}:bootstrap", base)));
+        let manifest_opt = plan_path.and_then(|path| PlanManifest::from_file(path).ok());
+
+        let new_version = manifest_opt
+            .as_ref()
             .map(|manifest| {
                 format!(
                     "{}-{}",
@@ -1626,27 +1499,49 @@ async fn build_resolution_rows(
                         .next()
                         .cloned()
                         .unwrap_or_else(|| "target".to_string());
-                    CausalOrigin::DependencyChain(vec![fallback])
+                    CausalOrigin::Dependency {
+                        kind: DepKind::Link,
+                        direct_parent: fallback,
+                        target: None,
+                    }
                 }
                 ResolutionGroup::Dependents => {
                     let trigger = rebuild_triggers
                         .get(&base)
                         .cloned()
                         .unwrap_or_else(|| "upstream".to_string());
-                    CausalOrigin::LinksChain(vec![trigger])
+                    CausalOrigin::Links {
+                        direct_upstream: trigger,
+                        trigger: None,
+                    }
                 }
             });
 
+        let is_cas_hit = cached_tasks.contains(&base);
+        let range = match (manifest_opt.as_ref(), plan_path.and_then(|p| p.parent())) {
+            (Some(manifest), Some(plan_dir)) => foundry.predict_execution_range(
+                manifest, plan_dir, is_cas_hit, force, clean, no_cache, "deploy",
+            ),
+            _ if is_cas_hit => ExecutionRange::deploy_only(),
+            _ => ExecutionRange::full_install(),
+        };
+
+        let has_bootstrap = plan
+            .build_set()
+            .iter()
+            .any(|t| t == &format!("{base}:bootstrap"));
+        let display_name = if has_bootstrap {
+            format!("{base} (bootstrap)")
+        } else {
+            base.clone()
+        };
+
         rows.push(ResolutionRow::new(
             group,
-            base.clone(),
+            display_name,
             old_version.as_deref(),
             &new_version,
-            if cached_tasks.contains(&base) {
-                InstallRoute::Cached
-            } else {
-                InstallRoute::Source
-            },
+            range,
             origin,
         ));
     }
@@ -1654,7 +1549,6 @@ async fn build_resolution_rows(
 }
 
 async fn register_folio_assumptions(
-    config: &GlobalConfig,
     db_path: &Path,
     provides: &[folio::FolioProvide],
 ) -> Result<()> {
@@ -1662,7 +1556,7 @@ async fn register_folio_assumptions(
         return Ok(());
     }
 
-    let db = InstalledDb::open(db_path, Some(&crate::ledger::dir(config, Some(db_path))))
+    let db = InstalledDb::open(db_path)
         .await
         .map_err(|e| WrightError::context("failed to open database for folio assumptions", e))?;
     for provide in provides {

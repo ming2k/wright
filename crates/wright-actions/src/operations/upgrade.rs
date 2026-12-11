@@ -5,35 +5,51 @@ use crate::config::GlobalConfig;
 use crate::error::{Diagnostic, Result, WrightError};
 use crate::operations::install::{InstallRequest, execute_install, manifest_part_names};
 use crate::resolve::{
-    DepDomain, MatchPolicy, RebuildReason, ResolveOptions, plan_search_dirs, resolve_build_set,
+    DepDomain, MatchPolicy, ResolveOptions, plan_search_dirs, resolve_build_set,
 };
 use wright_part::store::LocalPartStore;
 use wright_plan::discovery::PlanIndex;
 use wright_plan::manifest::PlanManifest;
 use wright_registry::database::{InstalledDb, PlanRecord, ReadOnlyDb};
 
-use super::cache_purge;
+pub struct UpgradeRequest<'a> {
+    pub targets: Vec<String>,
+    pub force: bool,
+    pub fresh: bool,
+    pub no_cache: bool,
+    pub dry_run: bool,
+    pub assume_yes: bool,
+    pub rdeps: DepDomain,
+    pub deps_depth: Option<usize>,
+    pub rdeps_depth: Option<usize>,
+    pub no_inhibit_rebuild: bool,
+    pub config: &'a GlobalConfig,
+    pub db_path: &'a Path,
+    pub root_dir: &'a Path,
+    pub verbose: u8,
+    pub quiet: bool,
+    pub part_store: &'a LocalPartStore,
+}
 
-#[allow(clippy::too_many_arguments)]
-pub async fn execute_upgrade(
-    targets: Vec<String>,
-    force: bool,
-    fresh: bool,
-    no_cache: bool,
-    dry_run: bool,
-    assume_yes: bool,
-    rdeps: DepDomain,
-    deps_depth: Option<usize>,
-    rdeps_depth: Option<usize>,
-    no_inhibit_rebuild: bool,
-    config: &GlobalConfig,
-    db_path: &Path,
-    root_dir: &Path,
-    verbose: u8,
-    quiet: bool,
-    part_store: &LocalPartStore,
-) -> Result<()> {
-    let mut targets = targets;
+pub async fn execute_upgrade(request: UpgradeRequest<'_>) -> Result<()> {
+    let UpgradeRequest {
+        mut targets,
+        force,
+        fresh,
+        no_cache,
+        dry_run,
+        assume_yes,
+        rdeps,
+        deps_depth,
+        rdeps_depth,
+        no_inhibit_rebuild,
+        config,
+        db_path,
+        root_dir,
+        verbose,
+        quiet,
+        part_store,
+    } = request;
 
     // Handle `all` — find every installed plan that has a newer version
     // available. With `--no-cache`, `all` means every installed plan: a cold
@@ -53,9 +69,6 @@ pub async fn execute_upgrade(
                 }
             }
             return Ok(());
-        }
-        if !quiet {
-            crate::cli_output!("found {} plan(s) to upgrade", targets.len());
         }
     } else {
         // For explicit targets: validate that targets exist and are installed.
@@ -113,37 +126,8 @@ pub async fn execute_upgrade(
         return Ok(());
     }
 
-    let target_set: HashSet<&str> = targets.iter().map(String::as_str).collect();
-    let describe_extra = |name: &str| {
-        describe_rdep(
-            name,
-            build_set.rebuild_reasons.get(name),
-            build_set.rebuild_triggers.get(name),
-        )
-    };
-
-    if dry_run {
-        if no_cache {
-            let keep = cache_purge::keep_entries_for_names(config, &build_set.names)?;
-            let purge = cache_purge::plan(config, db_path, &keep, &config.general.parts_dir)?;
-            crate::cli_action!("Dry-run", "would purge {}", cache_purge::summary(&purge));
-        }
-        crate::cli_output!("[dry-run] upgrade -> {}", root_dir.display());
-        crate::cli_output!(
-            "[dry-run] would rebuild and deploy {} plan(s):",
-            build_set.names.len()
-        );
-        for name in &build_set.names {
-            if target_set.contains(name.as_str()) {
-                crate::cli_output!("  {}", name);
-            } else {
-                crate::cli_output!("  {}", describe_extra(name));
-            }
-        }
-        return Ok(());
-    }
-
-    // Run the full install workflow (resolve → forge → seal → deploy) for the resolved set.
+    // Run the full install workflow (resolve → preview → forge → seal → deploy)
+    // for the resolved set. `--dry-run` reuses the exact same flat preview.
     execute_install(InstallRequest {
         targets: build_set.names.clone(),
         deps: DepDomain::ALL,
@@ -163,27 +147,13 @@ pub async fn execute_upgrade(
         part_store,
         build_opts: None,
         run_hooks: true,
-        dry_run: false,
+        dry_run,
         assume_yes,
         resolved_build_set: Some(build_set),
         inhibit_rebuild: !no_inhibit_rebuild && config.build.inhibit_abi_rebuild && !no_cache,
         reject_outdated_targets: false,
     })
     .await
-}
-
-/// Render a reverse dependency pulled into an upgrade together with the
-/// reason it is being rebuilt, e.g. `aegis (link-depends on optics)` or
-/// `wavora (depends on aegis)`. Falls back to the bare plan name when no
-/// trigger was recorded.
-fn describe_rdep(name: &str, reason: Option<&RebuildReason>, trigger: Option<&String>) -> String {
-    let Some(trigger) = trigger else {
-        return name.to_string();
-    };
-    match reason {
-        Some(RebuildReason::LinkDependency) => format!("{name} (link-depends on {trigger})"),
-        _ => format!("{name} (depends on {trigger})"),
-    }
 }
 
 /// Decide whether an installed plan is outdated relative to its current plan
@@ -215,8 +185,12 @@ pub(crate) async fn plan_is_outdated(
         // (ADR-0055). Without this check the plan reports "already up to date"
         // while its installed parts still carry the previous file's bytes.
         if let Some(recorded) = &plan.source_checksums
-            && let Ok(current_sources) = super::plan_drift::current_source_provenance(manifest)
-            && super::plan_drift::source_provenance_drifted(recorded, &current_sources)
+            && let Ok(current_sources) =
+                crate::operations::doctor::plan_drift::current_source_provenance(manifest)
+            && crate::operations::doctor::plan_drift::source_provenance_drifted(
+                recorded,
+                &current_sources,
+            )
                 == Some(true)
         {
             return Ok(true);
@@ -242,7 +216,7 @@ async fn validate_upgrade_targets(
     config: &GlobalConfig,
     db_path: &Path,
 ) -> Result<()> {
-    let db = InstalledDb::open(db_path, Some(&crate::ledger::dir(config, Some(db_path))))
+    let db = InstalledDb::open(db_path)
         .await
         .map_err(|e| WrightError::context("open database", e))?;
 
@@ -287,7 +261,7 @@ async fn filter_outdated_targets(
     config: &GlobalConfig,
     db_path: &Path,
 ) -> Result<Vec<String>> {
-    let db = InstalledDb::open(db_path, Some(&crate::ledger::dir(config, Some(db_path))))
+    let db = InstalledDb::open(db_path)
         .await
         .map_err(|e| WrightError::context("open database", e))?;
 
@@ -341,7 +315,7 @@ async fn filter_outdated_targets(
 /// (ADR-0057). Installed plans whose local manifest has disappeared are skipped
 /// — there is nothing to rebuild them from.
 async fn all_installed_plans(config: &GlobalConfig, db_path: &Path) -> Result<Vec<String>> {
-    let db = InstalledDb::open(db_path, Some(&crate::ledger::dir(config, Some(db_path))))
+    let db = InstalledDb::open(db_path)
         .await
         .map_err(|e| WrightError::context("open database", e))?;
 
@@ -371,7 +345,7 @@ async fn all_installed_plans(config: &GlobalConfig, db_path: &Path) -> Result<Ve
 /// Scan every installed plan, compare the deployed record with the current
 /// plan manifest, and return the names of plans that are outdated.
 async fn find_outdated_plans(config: &GlobalConfig, db_path: &Path) -> Result<Vec<String>> {
-    let db = InstalledDb::open(db_path, Some(&crate::ledger::dir(config, Some(db_path))))
+    let db = InstalledDb::open(db_path)
         .await
         .map_err(|e| WrightError::context("open database", e))?;
 
@@ -403,29 +377,9 @@ async fn find_outdated_plans(config: &GlobalConfig, db_path: &Path) -> Result<Ve
 
 #[cfg(test)]
 mod tests {
-    use super::{describe_rdep, filter_outdated_targets};
+    use super::filter_outdated_targets;
     use crate::config::GlobalConfig;
-    use crate::resolve::RebuildReason;
     use wright_registry::database::{InstalledDb, NewPart, NewPlan};
-
-    #[test]
-    fn describe_rdep_explains_link_and_transitive_triggers() {
-        let trigger = "optics".to_string();
-        assert_eq!(
-            describe_rdep(
-                "aegis",
-                Some(&RebuildReason::LinkDependency),
-                Some(&trigger)
-            ),
-            "aegis (link-depends on optics)"
-        );
-        assert_eq!(
-            describe_rdep("wavora", Some(&RebuildReason::Transitive), Some(&trigger)),
-            "wavora (depends on optics)"
-        );
-        // No recorded trigger (e.g. pulled in for another reason): bare name.
-        assert_eq!(describe_rdep("orphan", None, None), "orphan");
-    }
 
     #[tokio::test]
     async fn explicit_multi_output_plan_is_detected_as_outdated() {
@@ -457,7 +411,7 @@ include = ["/usr/include/**"]
         .unwrap();
 
         let db_path = temp.path().join("wright.db");
-        let db = InstalledDb::open(&db_path, None).await.unwrap();
+        let db = InstalledDb::open(&db_path).await.unwrap();
         let plan_id = db
             .insert_plan(NewPlan {
                 name: "split-plan",
@@ -509,7 +463,7 @@ arch = "x86_64"
         .unwrap();
 
         let db_path = temp.path().join("wright.db");
-        let db = InstalledDb::open(&db_path, None).await.unwrap();
+        let db = InstalledDb::open(&db_path).await.unwrap();
         drop(db);
 
         let mut config = GlobalConfig::default();
@@ -557,7 +511,7 @@ include = ["/usr/include/**"]
         .unwrap();
 
         let db_path = temp.path().join("wright.db");
-        let db = InstalledDb::open(&db_path, None).await.unwrap();
+        let db = InstalledDb::open(&db_path).await.unwrap();
         let plan_id = db
             .insert_plan(NewPlan {
                 name: "split-plan",
@@ -609,7 +563,7 @@ arch = "x86_64"
         .unwrap();
 
         let db_path = temp.path().join("wright.db");
-        let db = InstalledDb::open(&db_path, None).await.unwrap();
+        let db = InstalledDb::open(&db_path).await.unwrap();
         let plan_id = db
             .insert_plan(NewPlan {
                 name: "solo",
@@ -683,10 +637,10 @@ path = "solo.service"
         let manifest = wright_plan::manifest::PlanManifest::from_file(&plan_path).unwrap();
         let checksum = manifest.plan_checksum.clone().unwrap();
         // What the sealed parts recorded: the original file's content address.
-        let recorded = crate::operations::plan_drift::current_source_provenance(&manifest).unwrap();
+        let recorded = crate::operations::doctor::plan_drift::current_source_provenance(&manifest).unwrap();
 
         let db_path = temp.path().join("wright.db");
-        let db = InstalledDb::open(&db_path, None).await.unwrap();
+        let db = InstalledDb::open(&db_path).await.unwrap();
         let plan_id = db
             .insert_plan(NewPlan {
                 name: "solo",
@@ -760,7 +714,7 @@ arch = "x86_64"
             .unwrap();
 
         let db_path = temp.path().join("wright.db");
-        let db = InstalledDb::open(&db_path, None).await.unwrap();
+        let db = InstalledDb::open(&db_path).await.unwrap();
         let plan_id = db
             .insert_plan(NewPlan {
                 name: "solo",
@@ -820,7 +774,7 @@ arch = "x86_64"
         .unwrap();
 
         let db_path = temp.path().join("wright.db");
-        let db = InstalledDb::open(&db_path, None).await.unwrap();
+        let db = InstalledDb::open(&db_path).await.unwrap();
         let plan_id = db
             .insert_plan(NewPlan {
                 name: "optics",
@@ -912,7 +866,7 @@ arch = "x86_64"
         }
 
         let db_path = temp.path().join("wright.db");
-        let db = InstalledDb::open(&db_path, None).await.unwrap();
+        let db = InstalledDb::open(&db_path).await.unwrap();
         for (name, version) in [("optics", "0.0.80"), ("sigil", "1.4.0")] {
             let plan_id = db
                 .insert_plan(NewPlan {

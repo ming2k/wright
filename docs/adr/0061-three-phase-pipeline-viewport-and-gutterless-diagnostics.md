@@ -1,16 +1,16 @@
 ---
 id: ADR-0061
 title: "Three-phase pipeline viewport, causal resolution table, and gutterless diagnostics"
-status: accepted
+status: superseded
 date: 2026-11-15
 scope: [core/model, core/resolve, core/sandbox, core/actions, cli]
-superseded_by: null
+superseded_by: ADR-0068
 negative_knowledge: true
 ---
 
 # 0061. Three-phase pipeline viewport, causal resolution table, and gutterless diagnostics
 
-- Status: Accepted (supersedes [ADR-0059](0059-width-safe-single-line-terminal-output.md); refines the visual layout of [ADR-0021](0021-cargo-style-span-driven-output.md) and [ADR-0060](0060-typed-diagnostics-and-single-fatal-error-boundary.md); Stage 1 row layout extended by [ADR-0062](0062-install-route-column-in-resolution-table.md))
+- Status: Superseded by [ADR-0068](0068-compact-ledger-and-live-deck-cli.md) (previously superseded [ADR-0059](0059-width-safe-single-line-terminal-output.md))
 - Date: 2026-11-15
 - Deciders: Core Engineering Team
 

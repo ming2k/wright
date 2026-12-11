@@ -22,7 +22,7 @@ pub async fn execute_plan(
             checksum: &'a str,
             source: &'a str,
         }
-        super::print_json(&PlanSnapshot {
+        crate::operations::print_json(&PlanSnapshot {
             plan: name,
             checksum: &checksum,
             source: &source,

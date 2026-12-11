@@ -4,26 +4,25 @@ Wright stores built parts as `.wright.tar.zst` archives in `parts_dir` (default:
 
 ## Current Model
 
-- `wright build` builds plans into staging directories (`work/` and `staging/`), then seals outputs into `.wright.tar.zst` archives in `parts_dir`
+- `wright build --seal` builds plans into staging directories (`work/` and `staging/`), then seals outputs into `.wright.tar.zst` archives in `parts_dir`
 - Archives seal under a per-plan subdirectory, `parts_dir/<plan>/<output>-<version>-<release>-<arch>.wright.tar.zst` (ADR-0034): several plans may declare the same output name, and the directory keeps their artifacts distinct. Store scans are recursive and identity always comes from `.PARTINFO`, so flat archives sealed before ADR-0034 remain readable
-- `wright merge` resolves plan names to expected archives in `parts_dir` and deploys them
-- `wright merge --path` reads explicit archive paths and their `.PARTINFO` metadata
-- `wright merge` rejects mixed-revision archives from the same plan in one batch
-- `wright merge` rejects plan revision changes that would leave installed outputs from the old revision
-- `wright install` performs the full lifecycle: resolve, forge, seal, and merge in one command
+- `wright install --no-build` resolves plan names to expected archives in `parts_dir` and deploys them without forging
+- `wright install <archive.wright.tar.zst>` reads explicit archive paths and their `.PARTINFO` metadata directly
+- Direct archive installs reject mixed-revision archives from the same plan in one batch and reject plan revision changes that would leave installed outputs from the old revision
+- `wright install` performs the full lifecycle: fetch, build, seal, and deploy in one command
 
 The inventory is the source of truth for what exists. The registry
 (`wright.db`) is a **derived index** over it: part identity, file ownership,
 dependencies, conflicts, and replaces are all reconstructible from the
 archives' `.PARTINFO`/`.FILELIST`. When the registry is damaged,
-`wright doctor --repair` rebuilds it from this directory without
+`wright db repair` rebuilds it from this directory without
 rebuilding anything (ADR-0043).
 
 ## Quick Start
 
 ```bash
-wright build curl
-wright merge curl
+wright build --seal curl
+sudo wright install --no-build curl
 ```
 
 Or use `wright install` for plan-driven maintenance:
@@ -75,7 +74,7 @@ The `.PLANSRC` snapshot complements `plan_checksum`: the checksum says
 upgrade registration record it as a ledger file
 (`<ledger_dir>/<plan>/snapshots/<timestamp>-<checksum>.toml`, ADR-0041);
 `wright doctor` diffs the snapshot against the current source on drift,
-and `wright plan <TARGET>` prints the recorded source. Neither the archive
+and `wright info <TARGET> --plan` prints the recorded source. Neither the archive
 member nor the ledger file is consulted by deploy, resolve, or remove. See
 [ADR-0033](../adr/0033-plan-source-snapshots.md).
 
@@ -102,16 +101,14 @@ A database redirected via `--root`/`--db` keeps its ledger beside itself
 
 The ledger is append-only until retention is opted into explicitly:
 `wright clean --ledger` keeps the newest N build records and N snapshots per
-plan (`--keep-builds`, `--keep-snapshots`). `wright storage` reports the ledger's
-byte footprint alongside every other location Wright owns.
+plan (`--keep-builds`, `--keep-snapshots`), and `wright clean --ledger -n`
+previews the reclaimable byte footprint.
 
-## Low-Level Pipeline
+## Separated Build and Deploy
 
-For explicit control over build and merge phases:
+For explicit control over build and deploy phases:
 
 ```bash
-wright build --force zlib openssl
-wright merge zlib openssl
+wright build --force --seal zlib openssl
+sudo wright install --no-build zlib openssl
 ```
-
-`--print-parts` keeps stdout reserved for archive paths. Human-readable logs stay on stderr.

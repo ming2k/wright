@@ -15,7 +15,7 @@ use wright_plan::manifest::PlanManifest;
 ///
 /// Fails when a `local` source cannot be resolved: a plan whose inputs cannot
 /// be read cannot be declared up to date.
-pub(super) fn current_source_provenance(manifest: &PlanManifest) -> Result<Vec<String>> {
+pub(crate) fn current_source_provenance(manifest: &PlanManifest) -> Result<Vec<String>> {
     crate::foundry::charge::source_provenance_lines(manifest)
 }
 
@@ -25,7 +25,7 @@ pub(super) fn current_source_provenance(manifest: &PlanManifest) -> Result<Vec<S
 /// content-addressed provenance (or the plan has no directory), so its `local`
 /// lines carry no address to compare. Absent data must never be reported as
 /// "no drift", and a missing address must never be guessed at.
-pub(super) fn source_provenance_drifted(recorded: &[String], current: &[String]) -> Option<bool> {
+pub(crate) fn source_provenance_drifted(recorded: &[String], current: &[String]) -> Option<bool> {
     if !is_content_addressed(recorded) || !is_content_addressed(current) {
         return None;
     }

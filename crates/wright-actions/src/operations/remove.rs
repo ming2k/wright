@@ -27,7 +27,7 @@ pub async fn preview_remove(
     force: bool,
     recursive: bool,
     cascade: bool,
-    root_dir: &std::path::Path,
+    _root_dir: &std::path::Path,
 ) -> Result<()> {
     let plan = plan_removal(db, parts, recursive, cascade, force).await?;
     if plan.targets.is_empty() {
@@ -35,12 +35,29 @@ pub async fn preview_remove(
             "no deployed parts matched the given targets".to_string(),
         ));
     }
-    crate::cli_output!("[dry-run] remove -> {}", root_dir.display());
-    crate::cli_output!("[dry-run] would remove {} part(s):", plan.targets.len());
-    for name in &plan.targets {
-        crate::cli_output!("  {}", name);
+    let rows = removal_preview_rows(db, &plan.targets).await;
+    for line in crate::util::panel::format_removal_preview(&rows) {
+        crate::cli_output!("{line}");
     }
+    let part_word = if plan.targets.len() == 1 {
+        "part"
+    } else {
+        "parts"
+    };
+    crate::cli_action!("dry-run", "remove {} {part_word}", plan.targets.len());
     Ok(())
+}
+
+async fn removal_preview_rows(db: &ReadOnlyDb, targets: &[String]) -> Vec<(String, String)> {
+    let mut rows = Vec::with_capacity(targets.len());
+    for name in targets {
+        let ver = match db.get_part_with_plan(name).await {
+            Ok(Some(part)) => part.version,
+            _ => String::new(),
+        };
+        rows.push((name.clone(), ver));
+    }
+    rows
 }
 
 pub async fn execute_remove(
@@ -69,12 +86,11 @@ pub async fn execute_remove(
     // ask on an interactive terminal; `--yes` and non-TTY stdin skip the
     // prompt so scripts keep working.
     if plan.targets.len() > 1 {
-        crate::cli_output!("Removing {} part(s):", plan.targets.len());
-        for name in &plan.targets {
-            crate::cli_output!("  {name}");
+        let rows = removal_preview_rows(db, &plan.targets).await;
+        for line in crate::util::panel::format_removal_preview(&rows) {
+            crate::cli_output!("{line}");
         }
         if should_confirm(plan.targets.len(), interactive_removal(), assume_yes) {
-            crate::cli_output!("");
             crate::util::progress::term_print(&crate::util::panel::format_removal_prompt(
                 plan.targets.len(),
             ));
@@ -88,12 +104,9 @@ pub async fn execute_remove(
                 Ok(_) => {
                     let answer = answer.trim();
                     if !answer.eq_ignore_ascii_case("y") && !answer.eq_ignore_ascii_case("yes") {
-                        crate::cli_output!("");
                         crate::cli_output!("Removal cancelled.");
                         return Err(WrightError::ForgeError("removal cancelled by user".into()));
                     }
-                    // Erase the blank line and prompt; keep the scope above.
-                    crate::util::term::erase_previous_lines_if_tty(2);
                 }
                 Err(error) => {
                     crate::cli_output!("");
@@ -155,7 +168,6 @@ pub async fn execute_remove(
     let batch_targets: HashSet<String> = plan.targets.iter().cloned().collect();
 
     for name in &plan.targets {
-        crate::cli_action!("Removing", "{}", name);
         let ignored: HashSet<String> = batch_targets
             .iter()
             .filter(|candidate| candidate.as_str() != name.as_str())
@@ -164,6 +176,7 @@ pub async fn execute_remove(
         if let Some(op_id) = op_ids.get(name) {
             let _ = wright_registry::delivery::op_hooks_running(db, *op_id).await;
         }
+        let part_t0 = std::time::Instant::now();
         if let Err(e) = batch.remove_one(name, force, &ignored).await {
             let _ = batch.rollback().await;
             if let Some(op_id) = op_ids.get(name) {
@@ -171,15 +184,18 @@ pub async fn execute_remove(
             }
             let _ = wright_registry::delivery::rollback_delivery(db, tx_id).await;
             let _ = wright_registry::delivery::cleanup_delivery(db, tx_id).await;
-            // The terminal failure block is rendered by the binary entry
-            // point; keep this event file-log only so the same failure is not
-            // printed twice.
             tracing::debug!(event = "remove.failed", part_name = %name, error = %e, "Removal failed");
             return Err(WrightError::context(format!("remove {}", name), e));
         }
         if let Some(op_id) = op_ids.get(name) {
             let _ = wright_registry::delivery::op_done(db, *op_id).await;
         }
+        crate::cli_action!(
+            "removed",
+            "{}  {}",
+            name,
+            crate::util::timing::format_duration(part_t0.elapsed())
+        );
     }
 
     let removed = match batch.commit().await {
@@ -194,12 +210,14 @@ pub async fn execute_remove(
     wright_registry::delivery::complete_delivery(db, tx_id).await?;
     let _ = wright_registry::delivery::cleanup_delivery(db, tx_id).await;
 
-    crate::cli_action!(
-        "Finished",
-        "remove in {}: {} part(s)",
-        crate::util::timing::format_duration(timing.elapsed()),
-        removed.len(),
-    );
+    if removed.len() > 1 || crate::util::logging::cli_warn_count() > 0 {
+        crate::cli_action!(
+            "done",
+            "{} removed  {}",
+            removed.len(),
+            crate::util::timing::format_duration(timing.elapsed()),
+        );
+    }
 
     Ok(())
 }

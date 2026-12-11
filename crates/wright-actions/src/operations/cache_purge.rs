@@ -263,7 +263,7 @@ async fn execute_inner(plan: &PurgePlan, silent: bool) -> Result<()> {
         return Ok(());
     }
     if !silent {
-        crate::cli_action!("Purging", "{}", summary(plan));
+        crate::cli_action!("purge", "{}", summary(plan));
     }
 
     let journal_path = write_journal(plan, JournalState::Staging)?;
@@ -482,30 +482,6 @@ pub(crate) fn keep_entries_for_manifest(
     manifest: &PlanManifest,
 ) -> Vec<(PathBuf, String)> {
     pinned_cache_entries(config, manifest)
-}
-
-/// Verified pinned inputs for a set of plan names, resolved through the plan
-/// index. Used by `upgrade`'s preview, which has names rather than an execution
-/// plan.
-pub(crate) fn keep_entries_for_names(
-    config: &GlobalConfig,
-    names: &[String],
-) -> Result<Vec<(PathBuf, String)>> {
-    let plan_dirs = crate::resolve::plan_search_dirs(config);
-    let index = wright_plan::discovery::PlanIndex::discover(&plan_dirs)?;
-    let mut entries = Vec::new();
-    for name in names {
-        let Some(path) = index.path_for(name)? else {
-            continue;
-        };
-        let manifest = PlanManifest::from_file(&path).map_err(|error| {
-            WrightError::context(format!("read plan {}", path.display()), error)
-        })?;
-        entries.extend(pinned_cache_entries(config, &manifest));
-    }
-    entries.sort_by(|a, b| a.0.cmp(&b.0));
-    entries.dedup_by(|a, b| a.0 == b.0);
-    Ok(entries)
 }
 
 // ----------------------------------------------------------------------

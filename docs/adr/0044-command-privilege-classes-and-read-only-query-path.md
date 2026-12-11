@@ -1,7 +1,7 @@
 ---
 id: ADR-0044
 title: "Command privilege classes and a genuinely read-only query path"
-status: proposed
+status: accepted
 date: 2026-09-23
 ---
 

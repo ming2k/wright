@@ -144,7 +144,7 @@ async fn integrity_check(db: &ReadOnlyDb) -> Result<(usize, Vec<CheckIssue>)> {
     let mut issues = 0usize;
     let mut found = Vec::new();
 
-    crate::cli_action!("Checking", "database integrity");
+    crate::cli_action!("check", "database integrity");
     match db.integrity_check().await {
         Ok(list) if list.is_empty() => {}
         Ok(list) => {
@@ -165,7 +165,7 @@ async fn integrity_check(db: &ReadOnlyDb) -> Result<(usize, Vec<CheckIssue>)> {
         }
     }
 
-    crate::cli_action!("Checking", "file shadowing conflicts");
+    crate::cli_action!("check", "file shadowing conflicts");
     match db.get_shadowed_conflicts().await {
         Ok(list) if list.is_empty() => {}
         Ok(list) => {
@@ -198,7 +198,7 @@ pub(super) async fn metadata_leak_check(
     let mut issues = 0usize;
     let mut found = Vec::new();
 
-    crate::cli_action!("Checking", "protocol metadata isolation");
+    crate::cli_action!("check", "protocol metadata isolation");
 
     match db
         .get_leaked_metadata_conflicts(wright_part::archive::ARCHIVE_METADATA_FILES)
@@ -207,7 +207,7 @@ pub(super) async fn metadata_leak_check(
         Ok(list) if list.is_empty() => {}
         Ok(list) => {
             crate::cli_warn!(
-                "{} leaked archive protocol metadata record(s) in registry (run `wright doctor --repair` to fix)",
+                "{} leaked archive protocol metadata record(s) in registry (run `wright db repair` to fix)",
                 list.len()
             );
             issues += list.len();
@@ -231,7 +231,7 @@ pub(super) async fn metadata_leak_check(
         let path = root_dir.join(name.trim_start_matches('/'));
         if path.is_file() || path.is_symlink() {
             root_leaks.push(format!(
-                "Leaked metadata file '{}' present at destination root (run `wright doctor --repair` to clean)",
+                "Leaked metadata file '{}' present at destination root (run `wright db repair` to clean)",
                 path.display()
             ));
         }
@@ -239,7 +239,7 @@ pub(super) async fn metadata_leak_check(
 
     if !root_leaks.is_empty() {
         crate::cli_warn!(
-            "{} leaked archive protocol metadata file(s) on disk (run `wright doctor --repair` to clean)",
+            "{} leaked archive protocol metadata file(s) on disk (run `wright db repair` to clean)",
             root_leaks.len()
         );
         issues += root_leaks.len();
@@ -260,7 +260,7 @@ async fn registry_check(
     db: &ReadOnlyDb,
     only_parts: Option<&[String]>,
 ) -> Result<Vec<query::BrokenDep>> {
-    crate::cli_action!("Checking", "registry dependencies");
+    crate::cli_action!("check", "registry dependencies");
     let mut broken = query::check_dependencies_structured(db).await?;
     if let Some(names) = only_parts {
         broken.retain(|b| names.iter().any(|name| name == &b.part));
@@ -292,8 +292,6 @@ fn report_registry_findings(broken: &[query::BrokenDep]) {
 #[derive(Default)]
 struct DeepReport {
     missing: Vec<DeepMissing>,
-    #[allow(dead_code)]
-    self_links: usize,
     unmapped: Vec<DeepMissing>,
 }
 
@@ -308,7 +306,7 @@ async fn elf_check(
     root_dir: &Path,
     only_parts: Option<&[String]>,
 ) -> Result<DeepReport> {
-    crate::cli_action!("Checking", "ELF dynamic loads");
+    crate::cli_action!("check", "ELF dynamic loads");
     let mut report = DeepReport::default();
 
     let parts: Vec<(i64, String)> = match only_parts {
@@ -428,7 +426,7 @@ async fn files_check(
     root_dir: &Path,
     only_parts: Option<&[String]>,
 ) -> Result<(usize, Vec<CheckIssue>)> {
-    crate::cli_action!("Checking", "deployed file existence");
+    crate::cli_action!("check", "deployed file existence");
 
     let parts: Vec<InstalledPart> = match only_parts {
         Some(names) => {

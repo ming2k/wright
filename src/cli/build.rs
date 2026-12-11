@@ -13,7 +13,7 @@ Examples:
   wright build zlib --no-cache --dry-run
   wright build freetype --mvp --stage=configure
   wright build freetype --until-stage=staging
-  wright resolve openssl --rdeps | wright build
+  wright info openssl --rdeps | wright build
   echo -e 'curl\nwget' | wright build --force
 
 Resume is automatic via forge file-system checkpoints keyed by plan content hash.";
@@ -51,7 +51,7 @@ pub struct BuildArgs {
     /// checkpoints — before building, so the forge starts from scratch.
     /// Without --fresh, work/ is preserved for incremental forges when the
     /// forge key is unchanged. Composable with --force.
-    #[arg(long, short = 'c', alias = "clean")]
+    #[arg(long, short = 'c')]
     pub fresh: bool,
 
     /// Reforge from scratch: bypass stage checkpoints and re-run all
@@ -85,8 +85,8 @@ pub struct BuildArgs {
     pub fetch: bool,
 
     /// Seal forged staging trees into part archives in parts_dir after the
-    /// forge completes, without deploying. Restores the build → seal →
-    /// merge workflow for preparing archives ahead of `wright merge`.
+    /// forge completes, without deploying. Pair with `wright install --no-build`
+    /// or `wright install <archive.wright.tar.zst>` for separated build and deploy.
     #[arg(long, conflicts_with_all = ["fetch", "checksum", "until_stage"])]
     pub seal: bool,
 

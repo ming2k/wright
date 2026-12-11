@@ -134,12 +134,9 @@ impl<'a> Context<'a> {
     /// Only System- and Local-class commands may call this: it acquires an
     /// exclusive process lock and runs pending migrations (ADR-0044).
     pub async fn open_db(&self) -> Result<InstalledDb> {
-        InstalledDb::open(
-            &self.db_path,
-            Some(&crate::ledger::dir(self.config(), Some(&self.db_path))),
-        )
-        .await
-        .map_err(|e| WrightError::context("failed to open database", e))
+        InstalledDb::open(&self.db_path)
+            .await
+            .map_err(|e| WrightError::context("failed to open database", e))
     }
 
     /// Open the installed-state database read-only.
@@ -183,9 +180,8 @@ impl<'a> Context<'a> {
 /// Read- or Local-class command must never write, and recovery mutates the
 /// database (ADR-0044, `[INV-PRIV-03]`).
 #[cfg(with_handlers)]
-pub(crate) async fn crash_recover(db_path: &Path, config: &GlobalConfig, root_dir: &Path) {
-    let export_dir = crate::ledger::dir(config, Some(db_path));
-    if let Ok(db) = InstalledDb::open(db_path, Some(&export_dir)).await {
+pub(crate) async fn crash_recover(db_path: &Path, _config: &GlobalConfig, root_dir: &Path) {
+    if let Ok(db) = InstalledDb::open(db_path).await {
         let _ = crate::delivery::recover_if_needed(&db).await;
         // Undo any removal the previous run left mid-flight. Runs after
         // delivery recovery so an APPLYING removal delivery has already been

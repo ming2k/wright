@@ -209,7 +209,7 @@ a signed distribution, or a binary cache; see
 ## When Not to Use Launch
 
 - **Adding Wright to an existing system.**  If you already have a hand-built
-  LFS system and only need to register what is on disk, use `wright provide`.
+  LFS system and only need to register what is on disk, use `wright db provide`.
   Launch expects an empty target root.
 
 - **Installing or upgrading parts on a live system.**  Use `wright install` or

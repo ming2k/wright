@@ -49,7 +49,7 @@ fn install_query_remove_in_a_target_root() {
         "list did not report the deployed target: {listed}"
     );
 
-    let files = harness.run_ok(&["files", "--root", root_arg, "hello-e2e"]);
+    let files = harness.run_ok(&["info", "--root", root_arg, "hello-e2e", "--files"]);
     assert!(
         String::from_utf8_lossy(&files.stdout).contains("/usr/bin/hello-e2e"),
         "files did not report the deployed path: {}",

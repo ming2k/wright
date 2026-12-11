@@ -235,13 +235,7 @@ impl InstalledDb {
     /// This is the *mutation* entry point: only System- and Local-class
     /// commands may call it (ADR-0044). Read-class commands must use
     /// [`ReadOnlyDb::open_read_only`] instead.
-    ///
-    /// `snapshot_export_dir`: when the pre-migration schema still holds the
-    /// legacy `plan_snapshots` table, its rows are exported into this
-    /// directory (ADR-0041 layout) before the dropping migration runs.
-    /// Export failures abort the open — proceeding would drop the table and
-    /// lose the snapshots. Pass `None` (tests, in-memory) to skip.
-    pub async fn open(path: &Path, snapshot_export_dir: Option<&Path>) -> Result<Self> {
+    pub async fn open(path: &Path) -> Result<Self> {
         if let Some(parent) = path.parent()
             && let Err(e) = std::fs::create_dir_all(parent)
         {
@@ -257,7 +251,6 @@ impl InstalledDb {
         let (job_tx, mut job_rx) = tokio::sync::mpsc::channel::<WriterJob>(256);
 
         let path_clone = path.to_path_buf();
-        let export_dir = snapshot_export_dir.map(|p| p.to_path_buf());
 
         std::thread::Builder::new()
             .name("wright-db-writer".into())
@@ -272,13 +265,6 @@ impl InstalledDb {
                 };
 
                 if let Err(e) = configure_connection(&mut conn) {
-                    let _ = ready_tx.send(Err(e));
-                    return;
-                }
-
-                if let Some(ref dir) = export_dir
-                    && let Err(e) = export_legacy_plan_snapshots(&conn, dir)
-                {
                     let _ = ready_tx.send(Err(e));
                     return;
                 }
@@ -375,108 +361,6 @@ impl InstalledDb {
             )),
         }
     }
-}
-
-fn export_legacy_plan_snapshots(conn: &rusqlite::Connection, ledger_dir: &Path) -> Result<usize> {
-    let exists: bool = conn
-        .query_row(
-            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'plan_snapshots'",
-            [],
-            |r| r.get::<_, i64>(0),
-        )
-        .map_err(|e| WrightError::context("failed to inspect legacy snapshot table", e))?
-        > 0;
-    if !exists {
-        return Ok(0);
-    }
-
-    let mut stmt = conn
-        .prepare(
-            "SELECT ps.checksum, ps.source, ps.recorded_at, pl.name AS plan_name
-             FROM plan_snapshots ps
-             LEFT JOIN plans pl ON pl.plan_checksum = ps.checksum",
-        )
-        .map_err(|e| WrightError::context("failed to prepare legacy snapshot query", e))?;
-
-    let rows = stmt
-        .query_map([], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, Option<String>>(2)?,
-                row.get::<_, Option<String>>(3)?,
-            ))
-        })
-        .map_err(|e| WrightError::context("failed to read legacy plan snapshots", e))?;
-
-    let mut count = 0;
-    for row in rows {
-        let (checksum, source, recorded_at, plan_name) =
-            row.map_err(|e| WrightError::context("malformed legacy snapshot row", e))?;
-
-        match plan_name {
-            Some(name) => {
-                let _ = wright_ledger::record_plan_snapshot(
-                    ledger_dir,
-                    &name,
-                    &checksum,
-                    &source,
-                    recorded_at.as_deref(),
-                );
-            }
-            None => {
-                let _ = record_detached_snapshot(
-                    ledger_dir,
-                    &checksum,
-                    &source,
-                    recorded_at.as_deref(),
-                );
-            }
-        }
-        count += 1;
-    }
-
-    if count > 0 {
-        tracing::info!(
-            "exported {} legacy plan snapshot(s) into {}",
-            count,
-            ledger_dir.display()
-        );
-    }
-    Ok(count)
-}
-
-fn record_detached_snapshot(
-    ledger_dir: &Path,
-    checksum: &str,
-    source: &str,
-    recorded_at: Option<&str>,
-) -> Result<()> {
-    let dir = ledger_dir.join(wright_ledger::DETACHED_DIR);
-    if wright_ledger::find_snapshot(&dir, checksum)
-        .map_err(|e| WrightError::context("find snapshot", e))?
-        .is_some()
-    {
-        return Ok(());
-    }
-    std::fs::create_dir_all(&dir).map_err(|e| {
-        WrightError::context(
-            format!("failed to create snapshot dir {}", dir.display()),
-            e,
-        )
-    })?;
-    let file_name = format!(
-        "{}-{}.toml",
-        wright_ledger::snapshot_timestamp(recorded_at),
-        checksum
-    );
-    let path = dir.join(&file_name);
-    let tmp = dir.join(format!(".{file_name}.tmp"));
-    std::fs::write(&tmp, source)
-        .map_err(|e| WrightError::context(format!("failed to write {}", tmp.display()), e))?;
-    std::fs::rename(&tmp, &path)
-        .map_err(|e| WrightError::context(format!("failed to commit {}", path.display()), e))?;
-    Ok(())
 }
 
 #[cfg(test)]

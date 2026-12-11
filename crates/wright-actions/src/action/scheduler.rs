@@ -124,13 +124,14 @@ impl ActionScheduler {
         }
 
         if self.scheduler_cfg.dry_run {
-            crate::cli_output!(
-                "[dry-run] Planned action graph contains {} action(s):",
+            crate::cli_action!(
+                "dry-run",
+                "planned action graph: {} action(s)",
                 graph.len()
             );
             for id in graph.topological_sort()? {
                 if let Some(node) = graph.get(&id) {
-                    crate::cli_output!("  [{}] {} ({})", node.kind.verb(), id, node.package_name);
+                    crate::cli_output!("  {}  {} ({})", node.kind.verb().to_ascii_lowercase(), id, node.package_name);
                 }
             }
             return Ok(());

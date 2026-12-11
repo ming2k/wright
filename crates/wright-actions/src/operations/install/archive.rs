@@ -125,18 +125,32 @@ async fn resolve_plan_outputs(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
-pub async fn execute_merge(
-    targets: Vec<String>,
-    force: bool,
-    nodeps: bool,
-    path: bool,
-    dry_run: bool,
-    _config: &GlobalConfig,
-    db_path: &Path,
-    root_dir: &Path,
-    part_store: &LocalPartStore,
-) -> Result<()> {
+/// Input for deploying sealed `.wright.tar.zst` archives directly or from `parts_dir`
+/// without invoking the build pipeline (`wright install <archive>` / `--no-build`).
+pub struct ArchiveInstallRequest<'a> {
+    pub targets: Vec<String>,
+    pub force: bool,
+    pub nodeps: bool,
+    pub explicit_paths: bool,
+    pub dry_run: bool,
+    pub config: &'a GlobalConfig,
+    pub db_path: &'a Path,
+    pub root_dir: &'a Path,
+    pub part_store: &'a LocalPartStore,
+}
+
+pub async fn execute_archive_install(request: ArchiveInstallRequest<'_>) -> Result<()> {
+    let ArchiveInstallRequest {
+        targets,
+        force,
+        nodeps,
+        explicit_paths: path,
+        dry_run,
+        config: _config,
+        db_path,
+        root_dir,
+        part_store,
+    } = request;
     let targets = collect_stdin_args(targets)?;
     use std::io::IsTerminal;
     if targets.is_empty() {
@@ -147,24 +161,24 @@ pub async fn execute_merge(
                 ));
             }
             return Err(WrightError::ForgeError(
-                "no merge targets received from stdin; did the resolve succeed?".into(),
+                "no install targets received from stdin".into(),
             ));
         }
         if path {
             return Err(WrightError::ForgeError(
-                "no archive paths specified (pass paths as arguments or via stdin)".into(),
+                "no archive paths specified (pass `.wright.tar.zst` paths as arguments or via stdin)".into(),
             ));
         }
         return Err(WrightError::ForgeError(
-        "no merge targets specified (pass plan names/directories, or use --path for archive paths)".into()
-    ));
+            "no install targets specified (pass plan names/directories or `.wright.tar.zst` archive paths)".into(),
+        ));
     }
 
     if !path {
         for arg in &targets {
             if looks_like_archive_path(arg) {
                 return Err(WrightError::ForgeError(format!(
-                    "'{}' looks like an archive path; use `wright merge --path {}`",
+                    "'{}' looks like an archive path; run `wright install {}` directly without `--no-build`",
                     arg, arg
                 )));
             }
@@ -208,19 +222,28 @@ pub async fn execute_merge(
     }
 
     if dry_run {
-        crate::cli_output!("[dry-run] merge -> {}", root_dir.display());
-        crate::cli_output!("[dry-run] would deploy {} archive(s):", paths.len());
         for p in &paths {
-            crate::cli_output!("  {}", p.display());
+            crate::cli_output!("{}", p.display());
         }
+        let word = if paths.len() == 1 { "archive" } else { "archives" };
+        crate::cli_action!(
+            "dry-run",
+            "deploy {} {word} -> {}",
+            paths.len(),
+            root_dir.display()
+        );
         return Ok(());
     }
 
     // ── Deploy phase ────────────────────────────────────────────────
-    let db = InstalledDb::open(db_path, Some(&crate::ledger::dir(_config, Some(db_path))))
+    let db = InstalledDb::open(db_path)
         .await
         .map_err(|e| WrightError::context("open database", e))?;
-    let command_str = format!("merge {}", targets.join(" "));
+    let command_str = if path {
+        format!("install {}", targets.join(" "))
+    } else {
+        format!("install --no-build {}", targets.join(" "))
+    };
     let tx_id = wright_registry::delivery::begin_delivery(&db, &command_str).await?;
     let session = SessionContext {
         id: format!(

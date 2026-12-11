@@ -3,7 +3,6 @@
 //! Layout:
 //! ```text
 //! <ledger_dir>/<plan>/snapshots/<yyyymmddThhmmssZ>-<sha256>.toml
-//! <ledger_dir>/_detached/<yyyymmddThhmmssZ>-<sha256>.toml
 //! <ledger_dir>/<plan>/builds.jsonl
 //! ```
 
@@ -11,8 +10,6 @@ use std::path::{Path, PathBuf};
 
 pub mod error;
 pub use error::{LedgerError, Result};
-
-pub const DETACHED_DIR: &str = "_detached";
 
 /// Record a plan-source snapshot unless an identical one (same checksum)
 /// already exists for the plan.
@@ -77,7 +74,7 @@ pub fn find_snapshot(dir: &Path, checksum: &str) -> Result<Option<PathBuf>> {
     Ok(None)
 }
 
-pub fn snapshot_timestamp(recorded_at: Option<&str>) -> String {
+fn snapshot_timestamp(recorded_at: Option<&str>) -> String {
     recorded_at
         .and_then(|raw| {
             chrono::NaiveDateTime::parse_from_str(raw.trim(), "%Y-%m-%d %H:%M:%S")

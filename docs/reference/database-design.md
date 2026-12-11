@@ -22,9 +22,9 @@
 | Initialization | automatic on read-write database open via Single-Writer Actor; Read-class commands never migrate (ADR-0044) |
 | Upgrade | pending migrations run automatically inside an immediate transaction |
 | Snapshot | before any pending migration, a `VACUUM INTO` snapshot is written to `<db>.pre-migrate-v<from>-to-v<to>.bak` (the 3 most recent are kept) |
-| Rollback | restore the snapshot with `wright doctor --restore <file>` |
-| Repair | rebuild the registry from the inventory with `wright doctor --repair` |
-| Integrity | `wright check`/`wright doctor` run `PRAGMA integrity_check` **and** `PRAGMA foreign_key_check` |
+| Rollback | restore the snapshot with `wright db restore <file>` |
+| Repair | rebuild the registry from the inventory with `wright db repair` |
+| Integrity | `wright doctor` runs `PRAGMA integrity_check` **and** `PRAGMA foreign_key_check` |
 | Immutable history | never edit files under `crates/wright-registry/migrations/` |
 
 ### Access modes and locking

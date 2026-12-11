@@ -277,10 +277,7 @@ async fn test_targeted_install_does_not_propagate_updates_to_satisfied_deps() {
     fs::create_dir_all(&state).unwrap();
 
     let db_path = state.join("wright.db");
-    let ledger_dir = state.join("ledger");
-    let db = InstalledDb::open(&db_path, Some(&ledger_dir))
-        .await
-        .unwrap();
+    let db = InstalledDb::open(&db_path).await.unwrap();
 
     // 1. Simulate installed system state:
     // 'dep-satisfied' is installed at version 1.0.0

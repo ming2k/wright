@@ -4,6 +4,7 @@ use tracing::{debug, trace};
 
 use crate::bootstrap::{PlanGraph, collect_phase_deps};
 use crate::error::{ResolveError, Result};
+use wright_model::pipeline::DepKind;
 use wright_model::version;
 use wright_plan::discovery::PlanIndex;
 use wright_plan::manifest::{OutputConfig, PlanManifest};
@@ -24,6 +25,7 @@ pub(super) async fn expand_missing_dependencies(
     reasons: &mut HashMap<String, RebuildReason>,
     triggers: &mut HashMap<String, String>,
     parent_map: &mut HashMap<String, String>,
+    parent_kinds: &mut HashMap<String, DepKind>,
     children_map: &mut HashMap<String, Vec<String>>,
 ) -> Result<usize> {
     let mut build_set: HashSet<String> = HashSet::new();
@@ -48,18 +50,35 @@ pub(super) async fn expand_missing_dependencies(
             None => continue,
         };
 
-        let mut deps_to_check: Vec<String> = Vec::new();
-        if domain.contains(DepDomain::BUILD) {
-            deps_to_check.extend(manifest.build_deps.iter().cloned());
-        }
+        // Order strongest domain first (link > runtime > build) so `parent_kinds`
+        // records the strongest relation between the parent and each dependency.
+        let mut deps_to_check: Vec<(String, DepKind)> = Vec::new();
         if domain.contains(DepDomain::LINK) {
-            deps_to_check.extend(manifest.link_deps.iter().cloned());
+            deps_to_check.extend(
+                manifest
+                    .link_deps
+                    .iter()
+                    .map(|d| (d.clone(), DepKind::Link)),
+            );
         }
         if domain.contains(DepDomain::RUNTIME) {
-            deps_to_check.extend(manifest.runtime_deps.iter().cloned());
+            deps_to_check.extend(
+                manifest
+                    .runtime_deps
+                    .iter()
+                    .map(|d| (d.clone(), DepKind::Runtime)),
+            );
+        }
+        if domain.contains(DepDomain::BUILD) {
+            deps_to_check.extend(
+                manifest
+                    .build_deps
+                    .iter()
+                    .map(|d| (d.clone(), DepKind::Build)),
+            );
         }
 
-        for dep in &deps_to_check {
+        for (dep, dep_kind) in &deps_to_check {
             let dep_name = version::parse_dependency(dep)
                 .unwrap_or_else(|_| (dep.clone(), None))
                 .0;
@@ -76,11 +95,23 @@ pub(super) async fn expand_missing_dependencies(
                 parent_map
                     .entry(dep_plan_name.clone())
                     .or_insert_with(|| name.clone());
+                parent_kinds
+                    .entry(dep_plan_name.clone())
+                    .and_modify(|existing| *existing = existing.stronger(*dep_kind))
+                    .or_insert(*dep_kind);
                 children_map
                     .entry(name.clone())
                     .or_default()
                     .push(dep_plan_name.clone());
                 queue.push_back((dep_plan_name.clone(), dep_depth));
+            } else if parent_map
+                .get(&dep_plan_name)
+                .is_some_and(|p| p == &name)
+            {
+                parent_kinds
+                    .entry(dep_plan_name.clone())
+                    .and_modify(|existing| *existing = existing.stronger(*dep_kind))
+                    .or_insert(*dep_kind);
             }
 
             if policies.contains(&MatchPolicy::All)
@@ -101,6 +132,10 @@ pub(super) async fn expand_missing_dependencies(
                 parent_map
                     .entry(dep_plan_name.clone())
                     .or_insert_with(|| name.clone());
+                parent_kinds
+                    .entry(dep_plan_name.clone())
+                    .and_modify(|existing| *existing = existing.stronger(*dep_kind))
+                    .or_insert(*dep_kind);
                 triggers
                     .entry(dep_plan_name.clone())
                     .or_insert_with(|| name.clone());
@@ -153,6 +188,9 @@ pub(super) async fn expand_missing_dependencies(
                             parent_map
                                 .entry(rdep_plan_name.clone())
                                 .or_insert_with(|| cur.clone());
+                            parent_kinds
+                                .entry(rdep_plan_name.clone())
+                                .or_insert(DepKind::Runtime);
                             children_map
                                 .entry(cur.clone())
                                 .or_default()
@@ -173,6 +211,9 @@ pub(super) async fn expand_missing_dependencies(
                             parent_map
                                 .entry(rdep_plan_name.clone())
                                 .or_insert_with(|| cur.clone());
+                            parent_kinds
+                                .entry(rdep_plan_name.clone())
+                                .or_insert(DepKind::Runtime);
                             triggers
                                 .entry(rdep_plan_name.clone())
                                 .or_insert_with(|| build_dep_plan_name.clone());

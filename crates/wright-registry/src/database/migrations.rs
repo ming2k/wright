@@ -143,38 +143,9 @@ pub fn configure_connection(conn: &mut Connection) -> Result<()> {
 /// restore instead of a system. `None` skips snapshotting (in-memory and
 /// test databases).
 pub fn run_migrations(conn: &mut Connection, db_path: Option<&Path>) -> Result<()> {
-    let mut current_version: u32 = conn
+    let current_version: u32 = conn
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .map_err(|e| WrightError::context("failed to read user_version", e))?;
-
-    // Check for legacy _sqlx_migrations metadata if user_version is uninitialized
-    if current_version == 0 {
-        let has_sqlx: bool = conn
-            .query_row(
-                "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='_sqlx_migrations'",
-                [],
-                |r| r.get::<_, i64>(0),
-            )
-            .map_err(|e| WrightError::context("failed to inspect legacy migrations table", e))?
-            > 0;
-
-        if has_sqlx {
-            let max_v: Option<i64> = conn
-                .query_row("SELECT MAX(version) FROM _sqlx_migrations", [], |r| {
-                    r.get(0)
-                })
-                .unwrap_or(None);
-            if let Some(v) = max_v
-                && v > 0
-            {
-                current_version = v as u32;
-                conn.pragma_update(None, "user_version", current_version)
-                    .map_err(|e| {
-                        WrightError::context("failed to stamp user_version from legacy table", e)
-                    })?;
-            }
-        }
-    }
 
     if current_version > CURRENT_DB_VERSION {
         return Err(WrightError::DatabaseError(format!(
@@ -230,10 +201,10 @@ pub fn run_migrations(conn: &mut Connection, db_path: Option<&Path>) -> Result<(
             tx.execute_batch(m.sql).map_err(|e| {
                 let recovery = match &snapshot {
                     Some(path) => format!(
-                        "; restore with `wright doctor --restore {}` or rebuild with `wright doctor --repair`",
+                        "; restore with `wright db restore {}` or rebuild with `wright db repair`",
                         path.display()
                     ),
-                    None => "; rebuild with `wright doctor --repair`".to_string(),
+                    None => "; rebuild with `wright db repair`".to_string(),
                 };
                 WrightError::context(
                     format!("failed executing migration {}{}", m.name, recovery),

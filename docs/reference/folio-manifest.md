@@ -61,7 +61,7 @@ Parts the target system is expected to provide but which Wright did not
 deploy.  Common examples: the kernel on a VPS, the host toolchain during
 LFS bootstrap, a pre-installed bootloader.
 
-Each entry is recorded in the target database via `wright provide` before
+Each entry is recorded in the target database via `wright db provide` before
 any plans are built, so dependency checks pass.
 
 | Field     | Type   | Required | Description                          |

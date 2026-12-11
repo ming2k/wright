@@ -1,5 +1,4 @@
 use clap::Args;
-use std::path::PathBuf;
 
 #[cfg(with_handlers)]
 use crate::cli::common::Context;
@@ -45,10 +44,6 @@ pub struct RemoveArgs {
     /// Assume yes for the multi-part removal confirmation
     #[arg(long, short = 'y')]
     pub yes: bool,
-
-    /// Alternate root directory for file operations
-    #[arg(long)]
-    pub root: Option<PathBuf>,
 }
 
 #[cfg(with_handlers)]

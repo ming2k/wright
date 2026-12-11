@@ -11,7 +11,7 @@ pub async fn execute_files(db: &ReadOnlyDb, target: &str, json: bool) -> Result<
             let files = get_files(db, part.id).await?;
             if json {
                 let paths: Vec<&str> = files.iter().map(|f| f.path.as_str()).collect();
-                return super::print_json(
+                return crate::operations::print_json(
                     &serde_json::json!({ "part": part.name, "files": paths }),
                 );
             }
@@ -35,7 +35,7 @@ pub async fn execute_files(db: &ReadOnlyDb, target: &str, json: bool) -> Result<
                         serde_json::json!({ "part": part.name, "files": paths })
                     })
                     .collect();
-                return super::print_json(
+                return crate::operations::print_json(
                     &serde_json::json!({ "plan": plan.name, "outputs": outputs }),
                 );
             }

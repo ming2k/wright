@@ -469,7 +469,7 @@ impl Foundry {
         })?;
 
         let plan_name = &manifest.metadata.name;
-        crate::util::progress::viewport_start_node(
+        crate::util::progress::deck_start_node(
             plan_name,
             wright_model::pipeline::PipelineNode::Build,
         );
@@ -525,7 +525,7 @@ impl Foundry {
             }
         };
 
-        crate::util::progress::viewport_finish_node(
+        crate::util::progress::deck_finish_node(
             plan_name,
             wright_model::pipeline::PipelineNode::Build,
         );
@@ -537,6 +537,114 @@ impl Foundry {
             output_dirs: mold_result.split_dirs,
             isolation: effective_isolation,
         })
+    }
+
+    /// Predict the start-to-end [`wright_model::pipeline::ExecutionRange`] for
+    /// a plan before execution (ADR-0068), using the exact same CAS and
+    /// hash-chain checkpoint predicates that the executor relies on.
+    #[allow(clippy::too_many_arguments)]
+    pub fn predict_execution_range(
+        &self,
+        manifest: &PlanManifest,
+        plan_dir: &Path,
+        is_cas_hit: bool,
+        force: bool,
+        clean: bool,
+        no_cache: bool,
+        end_step: &str,
+    ) -> wright_model::pipeline::ExecutionRange {
+        use wright_model::pipeline::ExecutionRange;
+
+        if is_cas_hit && !force && !no_cache && end_step == "deploy" {
+            return ExecutionRange::deploy_only();
+        }
+        if force || clean || no_cache {
+            return if end_step == "fetch" {
+                ExecutionRange::single("fetch")
+            } else {
+                ExecutionRange::span("fetch", end_step)
+            };
+        }
+
+        let Ok(digest) = self.resolve_sources(manifest, plan_dir) else {
+            return ExecutionRange::span("fetch", end_step);
+        };
+        if digest.is_volatile() {
+            return ExecutionRange::span("fetch", end_step);
+        }
+
+        let Ok(build_root) = self.build_root(manifest) else {
+            return ExecutionRange::span("fetch", end_step);
+        };
+        if !build_root.join(".wright-checkpoint.json").exists() {
+            return ExecutionRange::span("fetch", end_step);
+        }
+
+        let version = manifest.metadata.version.as_deref().unwrap_or("");
+        let Ok(cp) = crate::foundry::checkpoint::Checkpoint::load(
+            build_root.clone(),
+            &manifest.metadata.name,
+            version,
+            digest.as_str(),
+        ) else {
+            return ExecutionRange::span("fetch", end_step);
+        };
+        if cp.recorded_source_digest() != digest.as_str() {
+            return ExecutionRange::span("fetch", end_step);
+        }
+
+        let Ok(default_isolation) = self.default_isolation() else {
+            return ExecutionRange::span("fetch", end_step);
+        };
+        let target_dir = build_root.join("target");
+        let staging_dir = build_root.join("staging");
+        let mut vars = variables::standard_variables(variables::VariableContext {
+            name: &manifest.metadata.name,
+            version,
+            release: manifest.metadata.release,
+            arch: &manifest.metadata.arch,
+            workdir: &target_dir.to_string_lossy(),
+            part_dir: &staging_dir.to_string_lossy(),
+            main_part_name: &manifest.metadata.name,
+            main_part_dir: &staging_dir.to_string_lossy(),
+        });
+        for (k, v) in &manifest.options.env {
+            vars.insert(k.clone(), v.clone());
+        }
+        vars.insert("WRIGHT_BUILD_PHASE".to_string(), "full".to_string());
+
+        let stage_order = crate::foundry::forge::stage_order_for_manifest(manifest, Some("full"));
+        let active_stages: Vec<String> = stage_order
+            .into_iter()
+            .filter(|s| manifest.pipeline.contains_key(s))
+            .collect();
+        if active_stages.is_empty() {
+            return ExecutionRange::span("fetch", end_step);
+        }
+
+        let Ok(expected) = crate::foundry::forge::compute_expected_hashes(
+            manifest,
+            &active_stages,
+            &vars,
+            Some("full"),
+            &self.executors,
+            default_isolation,
+            digest.as_str(),
+        ) else {
+            return ExecutionRange::span("fetch", end_step);
+        };
+
+        match cp.find_rewind_point(&active_stages, &expected) {
+            None => {
+                if end_step == "deploy" {
+                    ExecutionRange::span("seal", "deploy")
+                } else {
+                    ExecutionRange::single(end_step)
+                }
+            }
+            Some(0) => ExecutionRange::span("fetch", end_step),
+            Some(idx) => ExecutionRange::span(active_stages[idx].clone(), end_step),
+        }
     }
 }
 

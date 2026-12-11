@@ -6,10 +6,9 @@
 ├── crates/
 │   ├── wright-actions/                # application use cases and physical actions
 │   │   └── src/
-│   │       ├── operations/            # command use cases (build, install, upgrade, launch, image, …)
+│   │       ├── operations/            # 12 command-aligned use cases (install/, upgrade, remove, launch, db/, build, image, clean, list, info/, doctor/, lint)
 │   │       ├── foundry/               # charge -> forge -> mold build pipeline
 │   │       ├── action/                # action atoms and their execution handlers
-│   │       ├── graph/                 # action-graph construction
 │   │       ├── seal/                  # sealing and output slicing
 │   │       ├── transaction/           # deploy, upgrade, and remove
 │   │       ├── ledger/                # build records and ledger paths
@@ -39,9 +38,9 @@ The dependency direction is:
 ```text
 wright           -> wright-{actions,cache,config,ledger,lock,part,plan,registry,resolve,sandbox,scheduler}
 wright-actions   -> wright-{cache,config,ledger,lock,model,part,plan,registry,resolve,sandbox,scheduler}
-wright-resolve   -> wright-{config,ledger,model,part,plan,registry,scheduler}
+wright-resolve   -> wright-{config,model,part,plan,registry,scheduler}
 wright-scheduler -> (no workspace dependencies)
-wright-registry  -> wright-{ledger,lock}
+wright-registry  -> wright-lock
 wright-part      -> wright-model
 wright-plan      -> wright-model
 wright-config    -> wright-model

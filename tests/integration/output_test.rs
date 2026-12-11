@@ -71,8 +71,8 @@ fn initialize_db(config_path: &std::path::Path, _root: &tempfile::TempDir) {
     let output = Command::new(env!("CARGO_BIN_EXE_wright"))
         .arg("--config")
         .arg(config_path)
-        .arg("doctor")
-        .arg("--snapshot")
+        .arg("db")
+        .arg("snapshot")
         .arg(config_path.parent().unwrap().join("bootstrap.db"))
         .output()
         .unwrap();

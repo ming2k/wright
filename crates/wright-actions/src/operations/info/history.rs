@@ -21,7 +21,7 @@ pub async fn execute_history(db: &ReadOnlyDb, target: Option<&str>, json: bool) 
                 })
             })
             .collect();
-        return super::print_json(&out);
+        return crate::operations::print_json(&out);
     }
 
     if records.is_empty() {

@@ -28,7 +28,7 @@ Wright uses the Ship of Theseus metaphor: the ship keeps sailing while its parts
 |------|------------|
 | **`build_deps`** | Tools and headers needed during compilation. Mounted into the isolation environment at build time only. Not persisted in the installed registry. |
 | **`link_deps`** | ABI-sensitive shared libraries linked by the built binary. Trigger reverse rebuilds when they change. Not persisted in the installed registry. |
-| **`runtime_deps`** | Parts required for this part to function after installation. Declared per-output. Recorded in the installed registry as advisory facts; missing targets are surfaced by `wright check` but do not block install. |
+| **`runtime_deps`** | Parts required for this part to function after installation. Declared per-output. Recorded in the installed registry as advisory facts; missing targets are surfaced by `wright doctor` but do not block install. |
 | **`replaces`** | Names of parts this part supersedes. Used by `wright install`/`wright upgrade` to migrate references after a rename or split. |
 | **`conflicts`** | Names of parts that cannot coexist with this part. Hard install-time constraint; install is rejected unless `--force`. |
 
@@ -54,12 +54,12 @@ The `origin` field on an installed part records how it entered the system.
 | `dependency` | Pulled in automatically to satisfy another part's dependency. Eligible for orphan cleanup via `wright remove --cascade`. |
 | `build` | Installed as part of a build wave by `wright install`. |
 | `manual` | Explicitly requested by the user. Never auto-removable. |
-| `external` | Declared as provided by the host system via `wright provide`. Has no filesystem footprint; used to satisfy dependency checks during bootstrap. |
+| `external` | Declared as provided by the host system via `wright db provide`. Has no filesystem footprint; used to satisfy dependency checks during bootstrap. |
 
 Origins follow a promotion hierarchy: `dependency < build < manual`. Wright
 automatically promotes an origin when you explicitly install a part that was
 previously pulled in at a lower tier.  `external` is managed exclusively via
-`wright provide` / `wright remove`.
+`wright db provide` / `wright remove`.
 
 ## Execution Metaphor
 

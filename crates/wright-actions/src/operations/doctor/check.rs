@@ -5,20 +5,31 @@ use crate::identify::{Identifier, ResolvedTarget};
 use crate::util::timing::WorkflowTiming;
 use wright_registry::database::ReadOnlyDb;
 
-/// Implementation of `wright check`.
+/// Options for scoped read-only health checks (`wright doctor [TARGET]`).
+pub struct CheckRequest<'a> {
+    pub db: &'a ReadOnlyDb,
+    pub root_dir: &'a Path,
+    pub target: Option<&'a str>,
+    pub deep: bool,
+    pub integrity_only: bool,
+    pub check_files: bool,
+    pub json: bool,
+}
+
+/// Scoped health check backing `wright doctor [TARGET]` flags.
 ///
 /// Exit semantics: returns `WrightError::DependencyError` when any
 /// problem is found, so the CLI dispatch layer maps to a non-zero exit.
-#[allow(clippy::too_many_arguments)]
-pub async fn execute_check(
-    db: &ReadOnlyDb,
-    root_dir: &Path,
-    target: Option<&str>,
-    deep: bool,
-    integrity_only: bool,
-    check_files: bool,
-    json: bool,
-) -> Result<()> {
+pub async fn execute_check(request: CheckRequest<'_>) -> Result<()> {
+    let CheckRequest {
+        db,
+        root_dir,
+        target,
+        deep,
+        integrity_only,
+        check_files,
+        json,
+    } = request;
     let t0 = WorkflowTiming::new();
 
     // The optional target goes through the universal plan/output
@@ -58,24 +69,24 @@ pub async fn execute_check(
             "issue_count": outcome.total_issues,
             "issues": outcome.issues,
         });
-        super::print_json(&report)?;
+        crate::operations::print_json(&report)?;
     }
 
     if outcome.total_issues == 0 {
         let mode = check_mode_label(deep, check_files, integrity_only);
         crate::cli_action!(
-            "Finished",
-            "check {} in {}: {} clean",
+            "done",
+            "{} {} clean  {}",
+            scope,
             mode,
             crate::util::timing::format_duration(t0.elapsed()),
-            scope,
         );
         return Ok(());
     }
 
     let flag = error_flag_label(deep, check_files);
     Err(WrightError::DependencyError(format!(
-        "check{} found {} issue(s)",
+        "doctor{} found {} issue(s)",
         flag, outcome.total_issues,
     )))
 }
@@ -161,15 +172,15 @@ mod tests {
     /// Run a `--files` check against a root where every deployed file is
     /// missing; the failure message carries the issue count.
     async fn check_files_failure(db: &InstalledDb, target: Option<&str>) -> String {
-        let err = execute_check(
+        let err = execute_check(CheckRequest {
             db,
-            Path::new("/nonexistent-root"),
+            root_dir: Path::new("/nonexistent-root"),
             target,
-            false,
-            false,
-            true,
-            false,
-        )
+            deep: false,
+            integrity_only: false,
+            check_files: true,
+            json: false,
+        })
         .await
         .unwrap_err();
         let WrightError::DependencyError(msg) = err else {
@@ -224,9 +235,17 @@ mod tests {
         add_plan(&db, "a", &["x"]).await;
         add_plan(&db, "x", &["y"]).await;
 
-        let err = execute_check(&db, Path::new("/"), Some("x"), false, false, true, false)
-            .await
-            .unwrap_err();
+        let err = execute_check(CheckRequest {
+            db: &db,
+            root_dir: Path::new("/"),
+            target: Some("x"),
+            deep: false,
+            integrity_only: false,
+            check_files: true,
+            json: false,
+        })
+        .await
+        .unwrap_err();
         assert!(
             err.to_string().starts_with("ambiguous target 'x'"),
             "expected ambiguous target, got: {}",
@@ -239,15 +258,15 @@ mod tests {
         let db = test_db().await;
         add_plan(&db, "empty", &[]).await;
 
-        let err = execute_check(
-            &db,
-            Path::new("/"),
-            Some("empty"),
-            false,
-            false,
-            false,
-            false,
-        )
+        let err = execute_check(CheckRequest {
+            db: &db,
+            root_dir: Path::new("/"),
+            target: Some("empty"),
+            deep: false,
+            integrity_only: false,
+            check_files: false,
+            json: false,
+        })
         .await
         .unwrap_err();
         assert!(

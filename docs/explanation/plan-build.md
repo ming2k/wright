@@ -78,8 +78,8 @@ Resolution is the first step of a delivery. It encompasses plan discovery, targe
 
 A plan begins as a `plan.toml` file in one of the plan roots: the primary
 `plans_dir` (default `/var/lib/wright/repo`), then each `extra_plans_dirs`
-entry in configured order. When a command such as `wright install`,
-`wright build`, or `wright package` runs, the first step is discovery.
+entry in configured order. When a command such as `wright install` or
+`wright build` runs, the first step is discovery.
 
 `PlanIndex::discover` (`crates/wright-plan/src/discovery.rs`) opens each root
 and reads its optional `repo.toml`
@@ -93,7 +93,7 @@ and reads its optional `repo.toml`
 A name found in several roots resolves to the earliest root; the later copies
 are shadowed. Full manifest parsing is deferred until a plan participates in
 the command, and the complete catalog of every root is built only for bulk
-operations such as `wright lint` and `wright graph`. A command that touches a
+operations such as `wright lint`. A command that touches a
 handful of plans in a repository of thousands pays for a handful.
 
 ### Target Resolution

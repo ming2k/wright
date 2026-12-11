@@ -1,3 +1,8 @@
+pub mod audit;
+pub mod check;
+pub mod health;
+pub(crate) mod plan_drift;
+
 use std::collections::HashSet;
 use std::path::Path;
 
@@ -14,9 +19,9 @@ use wright_registry::database::ReadOnlyDb;
 /// and additionally verifies the dependency closure of archives in parts_dir.
 pub async fn execute_doctor(db: &ReadOnlyDb, root_dir: &Path, config: &GlobalConfig) -> Result<()> {
     let t0 = crate::util::timing::WorkflowTiming::new();
-    crate::cli_action!("Checking", "system health");
+    crate::cli_action!("check", "system health");
 
-    let mut total_issues = super::health::run_standard_checks(
+    let mut total_issues = self::health::run_standard_checks(
         db, root_dir, None,  // only_parts
         true,  // deep
         false, // integrity_only
@@ -36,8 +41,8 @@ pub async fn execute_doctor(db: &ReadOnlyDb, root_dir: &Path, config: &GlobalCon
 
     if total_issues == 0 {
         crate::cli_action!(
-            "Finished",
-            "doctor in {}: clean",
+            "done",
+            "system clean  {}",
             crate::util::timing::format_duration(t0.elapsed())
         );
         Ok(())
@@ -59,25 +64,101 @@ pub async fn execute_doctor(db: &ReadOnlyDb, root_dir: &Path, config: &GlobalCon
 /// command exits non-zero so a CI gate still catches the damage.
 pub async fn execute_doctor_degraded(config: &GlobalConfig, reason: &str) -> Result<()> {
     let t0 = crate::util::timing::WorkflowTiming::new();
-    crate::cli_action!("Checking", "system health (registry unavailable)");
+    crate::cli_action!("check", "system health (registry unavailable)");
     crate::cli_warn!("registry is unreadable: {reason}");
     crate::cli_output!(
-        "             Skipping registry checks (files, dependencies, ELF). \
-         Run `wright doctor --repair` to rebuild it, or \
-         `wright doctor --restore <snapshot>` to restore a pre-migration snapshot."
+        "  skipping registry checks (files, dependencies, ELF); \
+         run `wright db repair` to rebuild or `wright db restore <snapshot>`"
     );
 
     let closure_issues = check_parts_dir_closure(config).await?;
 
     crate::cli_action!(
-        "Finished",
-        "degraded doctor in {}: {} archive-closure issue(s)",
+        "done",
+        "degraded doctor: {} archive-closure issue(s)  {}",
+        closure_issues,
         crate::util::timing::format_duration(t0.elapsed()),
-        closure_issues
     );
 
     Err(WrightError::DatabaseError(format!(
-        "registry unreadable ({reason}); run `wright doctor --repair` or `wright doctor --restore <snapshot>`"
+        "registry unreadable ({reason}); run `wright db repair` or `wright db restore <snapshot>`"
+    )))
+}
+
+/// Verify SHA-256 checksums of deployed files against the target root.
+///
+/// Replaces the former `wright lint --verify` flag (ADR-0069), keeping
+/// `lint` purely static while honoring `--root` and optional targets.
+pub async fn execute_verify(
+    db: &ReadOnlyDb,
+    root_dir: &Path,
+    target: Option<&str>,
+    json: bool,
+) -> Result<()> {
+    let t0 = crate::util::timing::WorkflowTiming::new();
+    let parts = match target {
+        Some(target) => {
+            let ident = crate::identify::Identifier::parse(target)?;
+            match crate::identify::resolve(db, &ident).await? {
+                crate::identify::ResolvedTarget::Output { part } => vec![part],
+                crate::identify::ResolvedTarget::Plan { parts, .. } => parts,
+            }
+        }
+        None => db.list_parts().await?,
+    };
+
+    if !json {
+        crate::cli_action!("verify", "{} installed part(s)", parts.len());
+    }
+
+    let mut failed: Vec<(String, Vec<String>)> = Vec::new();
+    for part in &parts {
+        let issues = crate::transaction::verify_part(db, &part.name, root_dir).await?;
+        if !issues.is_empty() {
+            failed.push((part.name.clone(), issues));
+        }
+    }
+
+    if json {
+        let failures: Vec<serde_json::Value> = failed
+            .iter()
+            .map(|(name, issues)| serde_json::json!({ "part": name, "issues": issues }))
+            .collect();
+        crate::operations::print_json(&serde_json::json!({
+            "scope": target.unwrap_or("registry"),
+            "mode": "verify",
+            "checked": parts.len(),
+            "issue_count": failed.len(),
+            "failures": failures,
+        }))?;
+    }
+
+    if failed.is_empty() {
+        if !json {
+            crate::cli_action!(
+                "done",
+                "{} parts clean  {}",
+                parts.len(),
+                crate::util::timing::format_duration(t0.elapsed()),
+            );
+        }
+        return Ok(());
+    }
+
+    if !json {
+        crate::cli_warn!("{} part(s) failed verification", failed.len());
+        for (name, issues) in &failed {
+            crate::util::progress::term_println(&format!(
+                "  {}: {}",
+                crate::util::term::sanitize_single_line(name),
+                crate::util::term::sanitize_single_line(&issues.join("; "))
+            ));
+        }
+    }
+
+    Err(WrightError::ValidationError(format!(
+        "verify failed for {} part(s)",
+        failed.len()
     )))
 }
 
@@ -90,12 +171,12 @@ fn check_boot_contract(root_dir: &Path) -> usize {
         Ok(Some(boot)) => {
             let issues = boot.verify(root_dir);
             if issues.is_empty() {
-                crate::cli_output!("boot contract: satisfied");
+                crate::cli_action!("checked", "boot contract  ok");
                 0
             } else {
-                crate::cli_warn!("boot contract is not satisfied:");
+                crate::cli_warn!("boot contract is not satisfied");
                 for issue in &issues {
-                    crate::cli_warn!("  {issue}");
+                    crate::cli_output!("  {issue}");
                 }
                 issues.len()
             }
@@ -139,7 +220,7 @@ async fn check_parts_dir_closure(config: &GlobalConfig) -> Result<usize> {
         return Ok(0);
     }
 
-    crate::cli_action!("Checking", "dependency closure ({} archives)", metas.len());
+    crate::cli_action!("check", "dependency closure ({} archives)", metas.len());
 
     // Providers are (plan, output) pairs; several plans may ship same-named
     // outputs, so a qualified dep must match its plan exactly while a bare
@@ -251,8 +332,8 @@ async fn check_plan_drift(db: &ReadOnlyDb, config: &GlobalConfig) -> Result<usiz
         // plan.toml is unchanged; check the plan's other inputs.
         if let Some(recorded_sources) = &plan.source_checksums
             && let Ok(manifest) = wright_plan::manifest::PlanManifest::from_file(&path)
-            && let Ok(current_sources) = super::plan_drift::current_source_provenance(&manifest)
-            && super::plan_drift::source_provenance_drifted(recorded_sources, &current_sources)
+            && let Ok(current_sources) = self::plan_drift::current_source_provenance(&manifest)
+            && self::plan_drift::source_provenance_drifted(recorded_sources, &current_sources)
                 == Some(true)
         {
             drifted.push((
@@ -403,7 +484,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
 
         // 1. Initially clean
-        let (issues, found) = super::super::health::metadata_leak_check(&db, root.path())
+        let (issues, found) = super::health::metadata_leak_check(&db, root.path())
             .await
             .unwrap();
         assert_eq!(issues, 0);
@@ -411,13 +492,13 @@ mod tests {
 
         // 2. Leaked file on live root
         std::fs::write(root.path().join(".ABIINFO"), "leaked").unwrap();
-        let (issues, found) = super::super::health::metadata_leak_check(&db, root.path())
+        let (issues, found) = super::health::metadata_leak_check(&db, root.path())
             .await
             .unwrap();
         assert_eq!(issues, 1);
         assert!(matches!(
             found[0],
-            super::super::health::CheckIssue::ProtocolLeak { .. }
+            super::health::CheckIssue::ProtocolLeak { .. }
         ));
     }
 }

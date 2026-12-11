@@ -24,7 +24,7 @@ const SQLITE_MAGIC: &[u8; 16] = b"SQLite format 3\0";
 ///
 /// Uses `VACUUM INTO`, which writes a single consistent file and is immune to
 /// the WAL hazard of copying `wright.db` by hand.
-pub async fn execute_backup(
+pub async fn execute_snapshot(
     db: &InstalledDb,
     db_path: &Path,
     output: Option<&Path>,
@@ -56,14 +56,14 @@ pub async fn execute_backup(
             output: &'a str,
             bytes: u64,
         }
-        return super::print_json(&BackupReport {
+        return crate::operations::print_json(&BackupReport {
             source: &db_path.display().to_string(),
             output: &target.display().to_string(),
             bytes,
         });
     }
     crate::cli_action!(
-        "Backed up",
+        "snapshot",
         "{} -> {} ({})",
         db_path.display(),
         target.display(),
@@ -122,16 +122,16 @@ pub fn execute_restore(backup: &Path, db_path: &Path) -> Result<()> {
         }
     }
 
-    crate::cli_action!("Restored", "{} -> {}", backup.display(), db_path.display());
+    crate::cli_action!("restored", "{} -> {}", backup.display(), db_path.display());
     Ok(())
 }
 
 /// Rebuild the registry from archives in `parts_dir` (and, when
 /// `include_store`, orphaned copies in `store_dir`).
-pub async fn execute_reindex(
+pub async fn execute_repair(
     config: &GlobalConfig,
     root_dir: &Path,
-    db: &InstalledDb,
+    db: Option<&InstalledDb>,
     include_store: bool,
     dry_run: bool,
     json: bool,
@@ -166,7 +166,7 @@ pub async fn execute_reindex(
                 files: usize,
                 source: &'a str,
             }
-            return super::print_json(&ReindexPreview {
+            return crate::operations::print_json(&ReindexPreview {
                 plans: plans.len(),
                 parts: part_count,
                 files: file_count,
@@ -174,8 +174,8 @@ pub async fn execute_reindex(
             });
         }
         crate::cli_action!(
-            "Dry-run",
-            "would rebuild registry from {} plan(s), {} part(s), {} file(s)",
+            "dry-run",
+            "rebuild registry from {} plan(s), {} part(s), {} file(s)",
             plans.len(),
             part_count,
             file_count
@@ -200,7 +200,7 @@ pub async fn execute_reindex(
         if leaked.is_file() || leaked.is_symlink() {
             match std::fs::remove_file(&leaked) {
                 Ok(()) => {
-                    crate::cli_action!("Cleaned", "leaked metadata file {}", leaked.display())
+                    crate::cli_action!("cleaned", "leaked metadata file {}", leaked.display())
                 }
                 Err(e) => crate::cli_warn!(
                     "failed to remove leaked metadata file {}: {}",
@@ -210,6 +210,10 @@ pub async fn execute_reindex(
             }
         }
     }
+
+    let db = db.ok_or_else(|| {
+        WrightError::DatabaseError("database handle required for non-dry-run repair".into())
+    })?;
 
     // Preserve what the current registry still knows about origins; a damaged
     // database may not answer, in which case every part rebuilds as `manual`.
@@ -234,7 +238,7 @@ pub async fn execute_reindex(
             files: usize,
             dependencies: usize,
         }
-        return super::print_json(&ReindexReport {
+        return crate::operations::print_json(&ReindexReport {
             plans: summary.plans,
             parts: summary.parts,
             files: summary.files,
@@ -242,7 +246,7 @@ pub async fn execute_reindex(
         });
     }
     crate::cli_action!(
-        "Rebuilt",
+        "reindexed",
         "registry: {} plan(s), {} part(s), {} file(s), {} dependency edge(s)",
         summary.plans,
         summary.parts,
@@ -250,7 +254,7 @@ pub async fn execute_reindex(
         summary.dependencies
     );
     crate::cli_output!(
-        "Note: history was preserved; installed_at timestamps and per-part build provenance are not recoverable from archives."
+        "  history preserved; installed_at timestamps and per-part build provenance are not recoverable from archives"
     );
     Ok(())
 }

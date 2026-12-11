@@ -91,7 +91,7 @@ impl Charge {
         let source_dir = build_root.join("source");
         let marker = build_root.join(".charge_prepared");
         let digest = self.resolve_sources(manifest, plan_dir)?;
-        crate::util::progress::viewport_start_node(
+        crate::util::progress::deck_start_node(
             &manifest.metadata.name,
             wright_model::pipeline::PipelineNode::Fetch,
         );
@@ -107,7 +107,7 @@ impl Charge {
                 source_digest = %digest.as_str(),
                 "Source content unchanged — reusing source/"
             );
-            crate::util::progress::viewport_finish_node(
+            crate::util::progress::deck_finish_node(
                 &manifest.metadata.name,
                 wright_model::pipeline::PipelineNode::Fetch,
             );
@@ -154,7 +154,7 @@ impl Charge {
             .await
             .map_err(|e| WrightError::context("failed to write charge marker", e))?;
 
-        crate::util::progress::viewport_finish_node(
+        crate::util::progress::deck_finish_node(
             &manifest.metadata.name,
             wright_model::pipeline::PipelineNode::Fetch,
         );

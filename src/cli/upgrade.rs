@@ -1,5 +1,4 @@
 use clap::Args;
-use std::path::PathBuf;
 
 #[cfg(with_handlers)]
 use crate::cli::common::Context;
@@ -15,9 +14,9 @@ const WRIGHT_UPGRADE_AFTER_HELP: &str = "\
 Examples:
   wright upgrade zlib
   wright upgrade zlib --no-rdeps
-  wright upgrade zlib --deps-depth (or --deep)
-  wright upgrade zlib --rdeps-depth=1 (or --impact=1)
-  wright upgrade zlib --deep --impact=1
+  wright upgrade zlib --deps-depth
+  wright upgrade zlib --rdeps-depth=1
+  wright upgrade zlib --deps-depth --rdeps-depth=1
   wright upgrade zlib --force --rdeps=all --rdeps-depth=0
   wright upgrade all
   wright upgrade all --dry-run
@@ -28,7 +27,7 @@ Examples:
 
 #[derive(Args)]
 #[command(
-    long_about = "Upgrade plans to the latest version.\n\nWhen given plan names, `wright` checks if the plan has a newer version than what is deployed, then resolves, forges, seals, and deploys it along with any installed parts that link-depend on it (to ensure ABI consistency). Use `--deps-depth` (or `--deep`) to recursively upgrade its entire forward dependency chain bottom-up. Use `--rdeps-depth=1` (or `--impact=1`) to restrict reverse dependency rebuilds to 1-hop direct consumers. Use `all` to check every installed plan for updates.\n\nFor archive-based upgrades, use `wright merge --force`.",
+    long_about = "Upgrade plans to the latest version.\n\nWhen given plan names, `wright` checks if the plan has a newer version than what is deployed, then resolves, builds, seals, and deploys it along with any installed parts that link-depend on it (to ensure ABI consistency). Use `--deps-depth` to recursively upgrade its entire forward dependency chain bottom-up. Use `--rdeps-depth=1` to restrict reverse dependency rebuilds to 1-hop direct consumers. Use `all` to check every installed plan for updates.\n\nFor archive-based upgrades, use `wright install --force <archive>`.",
     after_help = WRIGHT_UPGRADE_AFTER_HELP
 )]
 pub struct UpgradeArgs {
@@ -61,14 +60,12 @@ pub struct UpgradeArgs {
     pub dry_run: bool,
 
     /// Maximum depth for forward dependency expansion (`0` means unlimited, upgrading entire bottom-up chain).
-    /// Bare `--deps-depth` or `--deep` defaults to `0`.
+    /// Bare `--deps-depth` defaults to `0`.
     #[arg(
         long,
         value_name = "N",
         num_args = 0..=1,
-        default_missing_value = "0",
-        alias = "deep",
-        alias = "upgrade-deps"
+        default_missing_value = "0"
     )]
     pub deps_depth: Option<usize>,
 
@@ -94,19 +91,14 @@ pub struct UpgradeArgs {
 
     /// Maximum depth for reverse dependency expansion (`0` means unlimited).
     /// Sets the impact blast radius (e.g. `1` rechecks direct consumers only).
-    /// Bare `--rdeps-depth` or `--impact` defaults to `1`.
+    /// Bare `--rdeps-depth` defaults to `1`.
     #[arg(
         long,
         value_name = "N",
         num_args = 0..=1,
-        default_missing_value = "1",
-        alias = "impact"
+        default_missing_value = "1"
     )]
     pub rdeps_depth: Option<usize>,
-
-    /// Alternate root directory for file operations
-    #[arg(long)]
-    pub root: Option<PathBuf>,
 
     /// Do not inhibit reverse-dependency rebuilds even if physical ABI probe proves backward compatibility
     #[arg(long)]
@@ -161,24 +153,24 @@ pub async fn run(args: UpgradeArgs, ctx: &Context<'_>) -> Result<()> {
 
     let (rdeps, rdeps_depth) = effective_rdeps(&args);
 
-    crate::operations::upgrade::execute_upgrade(
-        args.targets,
-        args.force,
-        args.fresh,
-        args.no_cache,
-        args.dry_run,
-        args.yes || !std::io::stdin().is_terminal(),
+    crate::operations::upgrade::execute_upgrade(crate::operations::upgrade::UpgradeRequest {
+        targets: args.targets,
+        force: args.force,
+        fresh: args.fresh,
+        no_cache: args.no_cache,
+        dry_run: args.dry_run,
+        assume_yes: args.yes || !std::io::stdin().is_terminal(),
         rdeps,
-        args.deps_depth,
+        deps_depth: args.deps_depth,
         rdeps_depth,
-        args.no_inhibit_rebuild,
-        ctx.config(),
-        &ctx.db_path,
-        &ctx.root_dir,
-        ctx.verbose,
-        ctx.quiet,
-        &part_store,
-    )
+        no_inhibit_rebuild: args.no_inhibit_rebuild,
+        config: ctx.config(),
+        db_path: &ctx.db_path,
+        root_dir: &ctx.root_dir,
+        verbose: ctx.verbose,
+        quiet: ctx.quiet,
+        part_store: &part_store,
+    })
     .await
 }
 

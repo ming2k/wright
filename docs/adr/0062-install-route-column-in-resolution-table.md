@@ -1,16 +1,16 @@
 ---
 id: ADR-0062
 title: "Install-route column in the resolution table"
-status: accepted
+status: superseded
 date: 2026-11-18
 scope: [core/model, core/actions, cli]
-superseded_by: null
+superseded_by: ADR-0068
 negative_knowledge: true
 ---
 
 # 0062. Install-route column in the resolution table
 
-- Status: Accepted (extends the Stage 1 row layout of [ADR-0061](0061-three-phase-pipeline-viewport-and-gutterless-diagnostics.md))
+- Status: Superseded by [ADR-0068](0068-compact-ledger-and-live-deck-cli.md)
 - Date: 2026-11-18
 - Deciders: Core Engineering Team
 

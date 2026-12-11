@@ -1,24 +1,15 @@
 pub mod build;
-pub mod check;
 pub mod clean;
 pub mod common;
+pub mod db;
 pub mod doctor;
-pub mod files;
-pub mod graph;
-pub mod history;
 pub mod image;
+pub mod info;
 pub mod install;
 pub mod launch;
 pub mod lint;
 pub mod list;
-pub mod merge;
-pub mod owner;
-pub mod package;
-pub mod plan;
-pub mod provide;
 pub mod remove;
-pub mod resolve;
-pub mod storage;
 pub mod upgrade;
 
 use clap::{ArgAction, Parser, Subcommand};
@@ -31,7 +22,7 @@ use std::path::PathBuf;
 #[cfg(with_handlers)]
 use crate::config::GlobalConfig;
 #[cfg(with_handlers)]
-use crate::error::Result;
+use crate::error::{Result, WrightError};
 
 #[cfg(with_handlers)]
 use self::common::{Context, crash_recover, resolve_db};
@@ -57,6 +48,10 @@ pub struct Cli {
     #[arg(long, global = true, help_heading = "Global Options")]
     pub db: Option<PathBuf>,
 
+    /// Alternate target root directory (required for `launch` and `image`)
+    #[arg(long, global = true, value_name = "DIR", help_heading = "Global Options")]
+    pub root: Option<PathBuf>,
+
     /// Increase log verbosity (-v, -vv)
     #[arg(long, short = 'v', global = true, action = ArgAction::Count, conflicts_with = "quiet", help_heading = "Global Options")]
     pub verbose: u8,
@@ -80,108 +75,67 @@ pub struct Cli {
 pub enum Commands {
     #[command(flatten, next_help_heading = "System Management")]
     System(SystemCommands),
-    #[command(flatten, next_help_heading = "Query & Inspection")]
-    Query(QueryCommands),
-    #[command(flatten, next_help_heading = "Build & Packaging")]
-    Build(BuildCommands),
-    #[command(flatten, next_help_heading = "Cache & Maintenance")]
-    Maintenance(MaintenanceCommands),
+    #[command(flatten, next_help_heading = "Build & Workspace")]
+    Local(LocalCommands),
+    #[command(flatten, next_help_heading = "Inspect & Diagnostics")]
+    Inspect(InspectCommands),
 }
 
 #[derive(Subcommand)]
 pub enum SystemCommands {
-    /// Converge system state from target plans (resolve -> build -> package -> merge)
+    /// Install plans, folios, or `.wright.tar.zst` archives onto the system
     #[command(display_order = 1)]
     Install(install::InstallArgs),
 
-    /// Rebuild and deploy plans with reverse dependency expansion
+    /// Upgrade installed plans with reverse ABI dependency rebuilds
     #[command(display_order = 2)]
     Upgrade(upgrade::UpgradeArgs),
 
-    /// Uninstall deployed parts (supports `plan`, `plan:*`, and `plan:output` targets)
+    /// Uninstall deployed parts (`plan`, `plan:*`, or `plan:output`)
     #[command(display_order = 3)]
     Remove(remove::RemoveArgs),
 
-    /// Deploy pre-built archives directly into a target root
+    /// Fill a target root from a folio manifest or plans (requires `--root`)
     #[command(display_order = 4)]
-    Merge(merge::MergeArgs),
-
-    /// Mark a part as externally provided to satisfy dependency checks
-    #[command(display_order = 5)]
-    Provide(provide::ProvideArgs),
-}
-
-#[derive(Subcommand)]
-pub enum QueryCommands {
-    /// List deployed plans and parts
-    #[command(display_order = 10)]
-    List(list::ListArgs),
-
-    /// List files owned by deployed parts (supports `plan`, `plan:*`, and `plan:output` targets)
-    #[command(display_order = 11)]
-    Files(files::FilesArgs),
-
-    /// Find which part owns a given path
-    #[command(display_order = 12)]
-    Owner(owner::OwnerArgs),
-
-    /// Run system integrity and dependency checks
-    #[command(display_order = 13)]
-    Check(check::CheckArgs),
-
-    /// Diagnose system, database, and archive health
-    #[command(display_order = 14)]
-    Doctor(doctor::DoctorArgs),
-
-    /// Show transaction logs
-    #[command(display_order = 15)]
-    History(history::HistoryArgs),
-
-    /// Print the plan source recorded when a plan's parts were sealed
-    #[command(display_order = 16)]
-    Plan(plan::PlanArgs),
-
-    /// Show the global plan relationship graph (terminal or --web)
-    #[command(display_order = 17)]
-    Graph(graph::GraphArgs),
-}
-
-#[derive(Subcommand)]
-pub enum BuildCommands {
-    /// Compute the dependency execution graph for targets
-    #[command(display_order = 20)]
-    Resolve(resolve::ResolveArgs),
-
-    /// Compile plan sources into sandboxed staging directories
-    #[command(display_order = 21)]
-    Build(build::BuildArgs),
-
-    /// Seal built staging directories into `.wright.tar.zst` archives
-    #[command(display_order = 22)]
-    Package(package::PackageArgs),
-
-    /// Fill a target root from a folio manifest or from plans
-    #[command(display_order = 23)]
     Launch(launch::LaunchArgs),
 
-    /// Package a launched root into a squashfs or live ISO
-    #[command(display_order = 24)]
-    Image(image::ImageArgs),
-
-    /// Verify plan syntax and logical integrity
-    #[command(display_order = 25)]
-    Lint(lint::LintArgs),
+    /// Manage the installed-state registry database (`repair`, `snapshot`, `restore`, `provide`)
+    #[command(display_order = 5)]
+    Db(db::DbArgs),
 }
 
 #[derive(Subcommand)]
-pub enum MaintenanceCommands {
-    /// Report disk usage for every location Wright owns, and how to reclaim it
-    #[command(display_order = 29)]
-    Storage(storage::StorageArgs),
+pub enum LocalCommands {
+    /// Build plans in sandboxed workspaces (and optionally `--seal` into archives)
+    #[command(display_order = 10)]
+    Build(build::BuildArgs),
 
-    /// Reclaim disk space: build workspaces, part archives, and logs
-    #[command(display_order = 30)]
+    /// Package a launched root into a squashfs or live ISO (requires `--root`)
+    #[command(display_order = 11)]
+    Image(image::ImageArgs),
+
+    /// Reclaim local disk space (build workspaces, archives, caches, and logs)
+    #[command(display_order = 12)]
     Clean(clean::CleanArgs),
+}
+
+#[derive(Subcommand)]
+pub enum InspectCommands {
+    /// List deployed plans and parts
+    #[command(display_order = 20)]
+    List(list::ListArgs),
+
+    /// Inspect targets, owned files, sealed plans, history, and dependencies
+    #[command(display_order = 21)]
+    Info(info::InfoArgs),
+
+    /// Read-only system health, integrity, ELF, checksum, and drift diagnostics
+    #[command(display_order = 22)]
+    Doctor(doctor::DoctorArgs),
+
+    /// Validate plan syntax and dependency graph invariants statically
+    #[command(display_order = 23)]
+    Lint(lint::LintArgs),
 }
 
 /// How a `--root` target's configuration relates to the host.
@@ -191,16 +145,15 @@ enum RootMode {
     /// The target is a self-contained system: read plans, folios, executors,
     /// caches, logs, and the registry from the target root.
     Target,
-    /// Keep the host configuration unchanged. `wright launch` derives every
-    /// target path itself; this mode is only used at the default root.
+    /// Keep the host configuration unchanged.
     Host,
 }
 
-/// Build a Context for a command that has a `--root` option.
+/// Build a Context for a command with optional `--root`.
 ///
 /// `recover` runs crash recovery, which mutates the database. It is `true`
 /// only for mutating System-class commands that are not dry runs; Read- and
-/// Local-class commands pass `false` (ADR-0044, `[INV-PRIV-03]`).
+/// Local-class commands always pass `false` (ADR-0044, `[INV-PRIV-03]`).
 #[cfg(with_handlers)]
 async fn ctx_with_root<'a>(
     root: Option<PathBuf>,
@@ -225,8 +178,6 @@ async fn ctx_with_root<'a>(
             RootMode::Host => Cow::Borrowed(config),
         }
     };
-    // An explicit `--db` wins over the root-derived registry path. Keep the
-    // effective configuration and the context in agreement.
     let effective = match effective {
         Cow::Owned(mut config) => {
             config.general.db_path = db_path.clone();
@@ -241,22 +192,14 @@ async fn ctx_with_root<'a>(
     }
 }
 
-/// Build a Context for a command that operates against the default root.
-///
-/// `recover` has the same meaning as in [`ctx_with_root`]: `true` only for
-/// mutating System-class commands.
 #[cfg(with_handlers)]
 async fn ctx_default<'a>(
     top_db: Option<PathBuf>,
     config: &'a GlobalConfig,
     verbose: u8,
     quiet: bool,
-    recover: bool,
 ) -> Context<'a> {
     let db_path = top_db.unwrap_or_else(|| config.general.db_path.clone());
-    if recover {
-        crash_recover(&db_path, config, Path::new("/")).await;
-    }
     let effective = if db_path == config.general.db_path {
         Cow::Borrowed(config)
     } else {
@@ -274,15 +217,16 @@ async fn ctx_default<'a>(
 #[cfg(with_handlers)]
 pub async fn dispatch(cli: Cli, config: &GlobalConfig) -> Result<()> {
     let top_db = cli.db.clone();
+    let root = cli.root.clone();
     let verbose = cli.verbose;
     let quiet = cli.quiet;
 
     match cli.command {
-        // ── System Management ───────────────────────────────────────
-        Commands::System(SystemCommands::Install(mut args)) => {
+        // ── System Management (System class) ────────────────────────
+        Commands::System(SystemCommands::Install(args)) => {
             let recover = !args.dry_run;
             let ctx = ctx_with_root(
-                args.root.take(),
+                root,
                 top_db,
                 config,
                 verbose,
@@ -293,10 +237,10 @@ pub async fn dispatch(cli: Cli, config: &GlobalConfig) -> Result<()> {
             .await;
             install::run(args, &ctx).await
         }
-        Commands::System(SystemCommands::Upgrade(mut args)) => {
+        Commands::System(SystemCommands::Upgrade(args)) => {
             let recover = !args.dry_run;
             let ctx = ctx_with_root(
-                args.root.take(),
+                root,
                 top_db,
                 config,
                 verbose,
@@ -307,10 +251,10 @@ pub async fn dispatch(cli: Cli, config: &GlobalConfig) -> Result<()> {
             .await;
             upgrade::run(args, &ctx).await
         }
-        Commands::System(SystemCommands::Remove(mut args)) => {
+        Commands::System(SystemCommands::Remove(args)) => {
             let recover = !args.dry_run;
             let ctx = ctx_with_root(
-                args.root.take(),
+                root,
                 top_db,
                 config,
                 verbose,
@@ -321,153 +265,16 @@ pub async fn dispatch(cli: Cli, config: &GlobalConfig) -> Result<()> {
             .await;
             remove::run(args, &ctx).await
         }
-        Commands::System(SystemCommands::Merge(mut args)) => {
-            let recover = !args.dry_run;
-            let ctx = ctx_with_root(
-                args.root.take(),
-                top_db,
-                config,
-                verbose,
-                quiet,
-                recover,
-                RootMode::Host,
-            )
-            .await;
-            merge::run(args, &ctx).await
-        }
-        Commands::System(SystemCommands::Provide(mut args)) => {
-            let ctx = ctx_with_root(
-                args.root.take(),
-                top_db,
-                config,
-                verbose,
-                quiet,
-                true,
-                RootMode::Host,
-            )
-            .await;
-            provide::run(args, &ctx).await
-        }
-
-        // ── Query & Inspection (Read class: no recovery, read-only DB) ──
-        Commands::Query(QueryCommands::List(mut args)) => {
-            let ctx = ctx_with_root(
-                args.root.take(),
-                top_db,
-                config,
-                verbose,
-                quiet,
-                false,
-                RootMode::Target,
-            )
-            .await;
-            list::run(args, &ctx).await
-        }
-        Commands::Query(QueryCommands::Files(mut args)) => {
-            let ctx = ctx_with_root(
-                args.root.take(),
-                top_db,
-                config,
-                verbose,
-                quiet,
-                false,
-                RootMode::Target,
-            )
-            .await;
-            files::run(args, &ctx).await
-        }
-        Commands::Query(QueryCommands::Owner(mut args)) => {
-            let ctx = ctx_with_root(
-                args.root.take(),
-                top_db,
-                config,
-                verbose,
-                quiet,
-                false,
-                RootMode::Target,
-            )
-            .await;
-            owner::run(args, &ctx).await
-        }
-        Commands::Query(QueryCommands::Check(mut args)) => {
-            let ctx = ctx_with_root(
-                args.root.take(),
-                top_db,
-                config,
-                verbose,
-                quiet,
-                false,
-                RootMode::Target,
-            )
-            .await;
-            check::run(args, &ctx).await
-        }
-        Commands::Query(QueryCommands::Doctor(mut args)) => {
-            let is_mutating = args.is_mutating();
-            let ctx = ctx_with_root(
-                args.root.take(),
-                top_db,
-                config,
-                verbose,
-                quiet,
-                is_mutating,
-                RootMode::Target,
-            )
-            .await;
-            doctor::run(args, &ctx).await
-        }
-        Commands::Query(QueryCommands::History(mut args)) => {
-            let ctx = ctx_with_root(
-                args.root.take(),
-                top_db,
-                config,
-                verbose,
-                quiet,
-                false,
-                RootMode::Target,
-            )
-            .await;
-            history::run(args, &ctx).await
-        }
-        Commands::Query(QueryCommands::Plan(mut args)) => {
-            let ctx = ctx_with_root(
-                args.root.take(),
-                top_db,
-                config,
-                verbose,
-                quiet,
-                false,
-                RootMode::Target,
-            )
-            .await;
-            plan::run(args, &ctx).await
-        }
-        Commands::Query(QueryCommands::Graph(args)) => {
-            let ctx = ctx_default(top_db, config, verbose, quiet, false).await;
-            graph::run(args, &ctx).await
-        }
-
-        // ── Build & Packaging (Local class: no recovery) ────────────
-        Commands::Build(BuildCommands::Resolve(args)) => {
-            let ctx = ctx_default(top_db, config, verbose, quiet, false).await;
-            resolve::run(args, &ctx).await
-        }
-        Commands::Build(BuildCommands::Build(args)) => {
-            let ctx = ctx_default(top_db, config, verbose, quiet, false).await;
-            build::run(args, &ctx).await
-        }
-        Commands::Build(BuildCommands::Package(args)) => {
-            let ctx = ctx_default(top_db, config, verbose, quiet, false).await;
-            package::run(args, &ctx).await
-        }
-        Commands::Build(BuildCommands::Image(args)) => image::run(args).await,
-        Commands::Build(BuildCommands::Launch(mut args)) => {
+        Commands::System(SystemCommands::Launch(args)) => {
+            let target_root = root.ok_or_else(|| {
+                WrightError::ValidationError(
+                    "`--root <DIR>` is required for `wright launch`".into(),
+                )
+            })?;
             // Validation and crash recovery happen inside execute_launch after
-            // the target has passed the mount-point/non-empty/space checks.
-            // Opening the registry in dispatch would create state for an
-            // invalid target before launch can reject it.
+            // target mount-point/non-empty/space checks pass.
             let ctx = ctx_with_root(
-                args.root.take(),
+                Some(target_root),
                 top_db,
                 config,
                 verbose,
@@ -478,55 +285,137 @@ pub async fn dispatch(cli: Cli, config: &GlobalConfig) -> Result<()> {
             .await;
             launch::run(args, &ctx).await
         }
-        Commands::Build(BuildCommands::Lint(args)) => lint::run(args, config).await,
-
-        // ── Cache & Maintenance ─────────────────────────────────────
-        Commands::Maintenance(MaintenanceCommands::Storage(args)) => {
-            let ctx = ctx_default(top_db, config, verbose, quiet, false).await;
-            storage::run(args, &ctx).await
+        Commands::System(SystemCommands::Db(args)) => {
+            let recover = match &args.command {
+                db::DbCommands::Repair(r) => !r.dry_run,
+                db::DbCommands::Snapshot(_) => true,
+                // Never open/migrate a damaged or missing DB right before overwriting it.
+                db::DbCommands::Restore(_) => false,
+                db::DbCommands::Provide(_) => true,
+            };
+            let mode = match &args.command {
+                db::DbCommands::Provide(_) => RootMode::Host,
+                _ => RootMode::Target,
+            };
+            let ctx = ctx_with_root(root, top_db, config, verbose, quiet, recover, mode).await;
+            db::run(args, &ctx).await
         }
-        Commands::Maintenance(MaintenanceCommands::Clean(args)) => {
-            let ctx = ctx_default(top_db, config, verbose, quiet, false).await;
+
+        // ── Build & Workspace (Local class: never runs recovery) ────
+        Commands::Local(LocalCommands::Build(args)) => {
+            let ctx = ctx_default(top_db, config, verbose, quiet).await;
+            build::run(args, &ctx).await
+        }
+        Commands::Local(LocalCommands::Image(args)) => {
+            let target_root = root.ok_or_else(|| {
+                WrightError::ValidationError(
+                    "`--root <DIR>` is required for `wright image`".into(),
+                )
+            })?;
+            image::run(args, target_root).await
+        }
+        Commands::Local(LocalCommands::Clean(args)) => {
+            let ctx = ctx_default(top_db, config, verbose, quiet).await;
             clean::run(args, &ctx).await
         }
+
+        // ── Inspect & Diagnostics (Read class: strictly read-only) ──
+        Commands::Inspect(InspectCommands::List(args)) => {
+            let ctx = ctx_with_root(
+                root,
+                top_db,
+                config,
+                verbose,
+                quiet,
+                false,
+                RootMode::Target,
+            )
+            .await;
+            list::run(args, &ctx).await
+        }
+        Commands::Inspect(InspectCommands::Info(args)) => {
+            let ctx = ctx_with_root(
+                root,
+                top_db,
+                config,
+                verbose,
+                quiet,
+                false,
+                RootMode::Target,
+            )
+            .await;
+            info::run(args, &ctx).await
+        }
+        Commands::Inspect(InspectCommands::Doctor(args)) => {
+            let ctx = ctx_with_root(
+                root,
+                top_db,
+                config,
+                verbose,
+                quiet,
+                false,
+                RootMode::Target,
+            )
+            .await;
+            doctor::run(args, &ctx).await
+        }
+        Commands::Inspect(InspectCommands::Lint(args)) => lint::run(args, config).await,
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Cli, Commands, MaintenanceCommands, SystemCommands};
+    use super::{Cli, Commands, InspectCommands, LocalCommands, SystemCommands};
     use crate::cli::common::ColorModeArg;
+    use crate::cli::db::DbCommands;
     use clap::Parser;
+    use std::path::PathBuf;
 
     #[test]
-    fn color_mode_parses_as_global_option() {
-        let cli = Cli::try_parse_from(["wright", "list", "--color", "never"]).unwrap();
+    fn global_options_parse_before_and_after_subcommand() {
+        let cli = Cli::try_parse_from(["wright", "list", "--color", "never", "--root", "/mnt/sys"])
+            .unwrap();
         assert_eq!(cli.color, ColorModeArg::Never);
-        let cli = Cli::try_parse_from(["wright", "--color=always", "list"]).unwrap();
+        assert_eq!(cli.root, Some(PathBuf::from("/mnt/sys")));
+
+        let cli = Cli::try_parse_from(["wright", "--root", "/mnt/sys", "--color=always", "list"])
+            .unwrap();
         assert_eq!(cli.color, ColorModeArg::Always);
+        assert_eq!(cli.root, Some(PathBuf::from("/mnt/sys")));
+
         let cli = Cli::try_parse_from(["wright", "list"]).unwrap();
         assert_eq!(cli.color, ColorModeArg::Auto);
+        assert_eq!(cli.root, None);
     }
 
     #[test]
-    fn clean_command_parses_arguments() {
+    fn clean_command_parses_arguments_and_all_flag() {
         let cli =
             Cli::try_parse_from(["wright", "clean", "hello", "--archives", "--logs"]).unwrap();
-        let Commands::Maintenance(MaintenanceCommands::Clean(args)) = cli.command else {
+        let Commands::Local(LocalCommands::Clean(args)) = cli.command else {
             panic!("expected clean command");
         };
         assert_eq!(args.plans, vec!["hello"]);
         assert!(args.archives);
         assert!(!args.stale);
         assert!(args.logs);
+        assert!(!args.all);
         assert!(!args.dry_run);
+
+        let cli = Cli::try_parse_from(["wright", "clean", "--all", "-n"]).unwrap();
+        let Commands::Local(LocalCommands::Clean(args)) = cli.command else {
+            panic!("expected clean command");
+        };
+        assert!(args.all);
+        assert!(args.dry_run);
+        assert!(Cli::try_parse_from(["wright", "clean", "--all", "--logs"]).is_err());
     }
 
     #[test]
     fn clean_stale_conflicts_with_archives() {
         assert!(Cli::try_parse_from(["wright", "clean", "--stale", "--archives"]).is_err());
         let cli = Cli::try_parse_from(["wright", "clean", "--stale", "-n"]).unwrap();
-        let Commands::Maintenance(MaintenanceCommands::Clean(args)) = cli.command else {
+        let Commands::Local(LocalCommands::Clean(args)) = cli.command else {
             panic!("expected clean command");
         };
         assert!(args.stale);
@@ -549,7 +438,7 @@ mod tests {
             "3",
         ])
         .unwrap();
-        let Commands::Maintenance(MaintenanceCommands::Clean(args)) = cli.command else {
+        let Commands::Local(LocalCommands::Clean(args)) = cli.command else {
             panic!("expected clean command");
         };
         assert!(args.store);
@@ -561,175 +450,162 @@ mod tests {
     }
 
     #[test]
-    fn clean_older_than_days_requires_sources() {
+    fn clean_requires_dependencies_on_subflags() {
         assert!(Cli::try_parse_from(["wright", "clean", "--older-than-days", "7"]).is_err());
-    }
-
-    #[test]
-    fn clean_keep_builds_requires_ledger() {
         assert!(Cli::try_parse_from(["wright", "clean", "--keep-builds", "5"]).is_err());
     }
 
     #[test]
-    fn legacy_prune_command_is_gone() {
-        // ADR-0040 promised removal after one release; ADR-0043 completes it.
-        assert!(Cli::try_parse_from(["wright", "prune"]).is_err());
-        assert!(Cli::try_parse_from(["wright", "prune", "--apply"]).is_err());
+    fn removed_legacy_commands_are_gone() {
+        for legacy in [
+            "prune", "usage", "audit", "storage", "merge", "package", "seal", "check", "files",
+            "owner", "plan", "history", "provide", "resolve", "graph",
+        ] {
+            assert!(
+                Cli::try_parse_from(["wright", legacy]).is_err(),
+                "legacy command `{legacy}` must be rejected"
+            );
+        }
     }
 
     #[test]
-    fn legacy_parts_alias_is_gone() {
+    fn removed_legacy_flags_and_collisions_are_gone() {
         assert!(Cli::try_parse_from(["wright", "clean", "--parts"]).is_err());
-    }
-
-    #[test]
-    fn legacy_clean_alias_is_gone() {
         assert!(Cli::try_parse_from(["wright", "install", "zlib", "--clean"]).is_err());
         assert!(Cli::try_parse_from(["wright", "upgrade", "all", "--clean"]).is_err());
+        assert!(Cli::try_parse_from(["wright", "build", "zlib", "--clean"]).is_err());
+        assert!(Cli::try_parse_from(["wright", "list", "-f", "leaf"]).is_err());
+        assert!(Cli::try_parse_from(["wright", "install", "zlib", "--deep"]).is_err());
+        assert!(Cli::try_parse_from(["wright", "upgrade", "zlib", "--deep"]).is_err());
+        assert!(Cli::try_parse_from(["wright", "upgrade", "zlib", "--impact=1"]).is_err());
+        assert!(Cli::try_parse_from(["wright", "info", "zlib", "--impact=1"]).is_err());
+        assert!(Cli::try_parse_from(["wright", "info", "zlib", "--tree", "--json"]).is_err());
+        assert!(Cli::try_parse_from(["wright", "lint", "--verify"]).is_err());
+        assert!(Cli::try_parse_from(["wright", "doctor", "--repair"]).is_err());
+        assert!(Cli::try_parse_from(["wright", "doctor", "--restore", "/tmp/x.bak"]).is_err());
+        assert!(Cli::try_parse_from(["wright", "doctor", "--snapshot"]).is_err());
+        assert!(Cli::try_parse_from(["wright", "doctor", "--audit"]).is_err());
     }
 
     #[test]
-    fn storage_command_parses() {
-        let cli = Cli::try_parse_from(["wright", "storage", "--json"]).unwrap();
-        let Commands::Maintenance(MaintenanceCommands::Storage(args)) = cli.command else {
-            panic!("expected storage command");
+    fn db_subcommands_parse() {
+        let cli = Cli::try_parse_from(["wright", "db", "repair", "--from-store", "-n"]).unwrap();
+        let Commands::System(SystemCommands::Db(args)) = cli.command else {
+            panic!("expected db");
         };
-        assert!(args.json);
+        let DbCommands::Repair(repair) = args.command else {
+            panic!("expected db repair");
+        };
+        assert!(repair.from_store);
+        assert!(repair.dry_run);
+
+        let cli = Cli::try_parse_from(["wright", "db", "restore", "/tmp/x.bak"]).unwrap();
+        let Commands::System(SystemCommands::Db(args)) = cli.command else {
+            panic!("expected db");
+        };
+        let DbCommands::Restore(restore) = args.command else {
+            panic!("expected db restore");
+        };
+        assert_eq!(restore.backup, PathBuf::from("/tmp/x.bak"));
+
+        let cli = Cli::try_parse_from(["wright", "db", "snapshot", "/tmp/x.bak"]).unwrap();
+        let Commands::System(SystemCommands::Db(args)) = cli.command else {
+            panic!("expected db");
+        };
+        let DbCommands::Snapshot(snapshot) = args.command else {
+            panic!("expected db snapshot");
+        };
+        assert_eq!(snapshot.output, Some(PathBuf::from("/tmp/x.bak")));
+
+        let cli = Cli::try_parse_from(["wright", "db", "provide", "glibc", "2.41"]).unwrap();
+        let Commands::System(SystemCommands::Db(args)) = cli.command else {
+            panic!("expected db");
+        };
+        let DbCommands::Provide(provide) = args.command else {
+            panic!("expected db provide");
+        };
+        assert_eq!(provide.name.as_deref(), Some("glibc"));
+        assert_eq!(provide.version.as_deref(), Some("2.41"));
     }
 
     #[test]
-    fn legacy_usage_audit_db_commands_are_gone() {
-        assert!(Cli::try_parse_from(["wright", "usage"]).is_err());
-        assert!(Cli::try_parse_from(["wright", "audit"]).is_err());
-        assert!(Cli::try_parse_from(["wright", "db"]).is_err());
-        assert!(Cli::try_parse_from(["wright", "db", "backup"]).is_err());
-    }
-
-    #[test]
-    fn doctor_flags_parse() {
-        // Drift / audit
+    fn doctor_read_only_flags_parse() {
         let cli = Cli::try_parse_from(["wright", "doctor", "--drift", "--json"]).unwrap();
-        let Commands::Query(crate::cli::QueryCommands::Doctor(args)) = cli.command else {
+        let Commands::Inspect(InspectCommands::Doctor(args)) = cli.command else {
             panic!("expected doctor");
         };
         assert!(args.drift);
         assert!(args.json);
 
-        // Alias --audit for --drift
-        let cli = Cli::try_parse_from(["wright", "doctor", "--audit"]).unwrap();
-        let Commands::Query(crate::cli::QueryCommands::Doctor(args)) = cli.command else {
+        let cli = Cli::try_parse_from(["wright", "doctor", "zlib", "--deep"]).unwrap();
+        let Commands::Inspect(InspectCommands::Doctor(args)) = cli.command else {
             panic!("expected doctor");
         };
-        assert!(args.drift);
+        assert_eq!(args.target.as_deref(), Some("zlib"));
+        assert!(args.deep);
 
-        // Repair
-        let cli =
-            Cli::try_parse_from(["wright", "doctor", "--repair", "--from-store", "-n"]).unwrap();
-        let Commands::Query(crate::cli::QueryCommands::Doctor(args)) = cli.command else {
+        let cli = Cli::try_parse_from(["wright", "doctor", "--verify", "--json"]).unwrap();
+        let Commands::Inspect(InspectCommands::Doctor(args)) = cli.command else {
             panic!("expected doctor");
         };
-        assert!(args.repair);
-        assert!(args.from_store);
-        assert!(args.dry_run);
-
-        // Restore
-        let cli = Cli::try_parse_from(["wright", "doctor", "--restore", "/tmp/x.bak"]).unwrap();
-        let Commands::Query(crate::cli::QueryCommands::Doctor(args)) = cli.command else {
-            panic!("expected doctor");
-        };
-        assert_eq!(args.restore, Some(std::path::PathBuf::from("/tmp/x.bak")));
-
-        // Snapshot
-        let cli = Cli::try_parse_from(["wright", "doctor", "--snapshot", "/tmp/x.bak"]).unwrap();
-        let Commands::Query(crate::cli::QueryCommands::Doctor(args)) = cli.command else {
-            panic!("expected doctor");
-        };
-        assert_eq!(
-            args.snapshot,
-            Some(Some(std::path::PathBuf::from("/tmp/x.bak")))
-        );
+        assert!(args.verify);
+        assert!(args.json);
     }
 
     #[test]
-    fn graph_command_parses_arguments() {
-        let cli = Cli::try_parse_from(["wright", "graph"]).unwrap();
-        let Commands::Query(crate::cli::QueryCommands::Graph(args)) = cli.command else {
-            panic!("expected graph command");
+    fn info_modes_parse() {
+        let cli = Cli::try_parse_from(["wright", "info", "zlib"]).unwrap();
+        let Commands::Inspect(InspectCommands::Info(args)) = cli.command else {
+            panic!("expected info");
         };
-        assert!(!args.web);
-        assert_eq!(args.port, 8642);
-        assert!(!args.no_open);
+        assert_eq!(args.targets, vec!["zlib"]);
 
-        let cli =
-            Cli::try_parse_from(["wright", "graph", "--web", "--port", "0", "--no-open"]).unwrap();
-        let Commands::Query(crate::cli::QueryCommands::Graph(args)) = cli.command else {
-            panic!("expected graph command");
+        let cli = Cli::try_parse_from(["wright", "info", "zlib", "--files", "--json"]).unwrap();
+        let Commands::Inspect(InspectCommands::Info(args)) = cli.command else {
+            panic!("expected info");
         };
-        assert!(args.web);
-        assert_eq!(args.port, 0);
-        assert!(args.no_open);
+        assert!(args.files);
+        assert!(args.json);
 
-        // --port and --no-open only make sense with --web.
-        assert!(Cli::try_parse_from(["wright", "graph", "--port", "9000"]).is_err());
-        assert!(Cli::try_parse_from(["wright", "graph", "--no-open"]).is_err());
+        let cli = Cli::try_parse_from(["wright", "info", "--history"]).unwrap();
+        let Commands::Inspect(InspectCommands::Info(args)) = cli.command else {
+            panic!("expected info");
+        };
+        assert!(args.history);
+        assert!(args.targets.is_empty());
+
+        let cli = Cli::try_parse_from(["wright", "info", "zlib", "--deps", "--tree"]).unwrap();
+        let Commands::Inspect(InspectCommands::Info(args)) = cli.command else {
+            panic!("expected info");
+        };
+        assert!(args.deps.is_some());
+        assert!(args.tree);
     }
 
     #[test]
-    fn install_accepts_fresh() {
-        let cli = Cli::try_parse_from(["wright", "install", "zlib", "--fresh"]).unwrap();
-
+    fn install_upgrade_launch_image_and_build_parse() {
+        let cli = Cli::try_parse_from(["wright", "install", "zlib", "--fresh", "--yes"]).unwrap();
         let Commands::System(SystemCommands::Install(args)) = cli.command else {
-            panic!("expected install command");
+            panic!("expected install");
         };
         assert!(args.fresh);
-        assert!(!args.force);
-    }
-
-    #[test]
-    fn install_accepts_yes() {
-        let cli = Cli::try_parse_from(["wright", "install", "zlib", "--yes"]).unwrap();
-
-        let Commands::System(SystemCommands::Install(args)) = cli.command else {
-            panic!("expected install command");
-        };
         assert!(args.yes);
-    }
 
-    #[test]
-    fn upgrade_accepts_fresh() {
-        let cli = Cli::try_parse_from(["wright", "upgrade", "all", "--fresh"]).unwrap();
-
+        let cli = Cli::try_parse_from(["wright", "upgrade", "all", "--no-cache", "--yes"]).unwrap();
         let Commands::System(SystemCommands::Upgrade(args)) = cli.command else {
-            panic!("expected upgrade command");
+            panic!("expected upgrade");
         };
-        assert!(args.fresh);
-        assert!(!args.force);
-    }
-
-    #[test]
-    fn upgrade_accepts_yes() {
-        let cli = Cli::try_parse_from(["wright", "upgrade", "all", "--yes"]).unwrap();
-
-        let Commands::System(SystemCommands::Upgrade(args)) = cli.command else {
-            panic!("expected upgrade command");
-        };
+        assert!(args.no_cache);
         assert!(args.yes);
-    }
 
-    #[test]
-    fn launch_accepts_fresh() {
         let cli =
-            Cli::try_parse_from(["wright", "launch", "--root", "/mnt/new", "--fresh"]).unwrap();
-
-        let Commands::Build(crate::cli::BuildCommands::Launch(args)) = cli.command else {
-            panic!("expected launch command");
+            Cli::try_parse_from(["wright", "launch", "--root", "/mnt/new", "--no-cache"]).unwrap();
+        assert_eq!(cli.root, Some(PathBuf::from("/mnt/new")));
+        let Commands::System(SystemCommands::Launch(args)) = cli.command else {
+            panic!("expected launch");
         };
-        assert!(args.fresh);
-        assert!(!args.force);
-    }
+        assert!(args.no_cache);
 
-    #[test]
-    fn image_flags_parse() {
         let cli = Cli::try_parse_from([
             "wright",
             "image",
@@ -743,79 +619,19 @@ mod tests {
             "RESCUE",
         ])
         .unwrap();
-        let Commands::Build(crate::cli::BuildCommands::Image(args)) = cli.command else {
-            panic!("expected image command");
+        assert_eq!(cli.root, Some(PathBuf::from("/mnt/staging")));
+        let Commands::Local(LocalCommands::Image(args)) = cli.command else {
+            panic!("expected image");
         };
         assert_eq!(args.label, "RESCUE");
         assert_eq!(args.format, crate::cli::image::ImageFormatArg::Iso);
-    }
 
-    #[test]
-    fn launch_accepts_no_cache() {
-        let cli =
-            Cli::try_parse_from(["wright", "launch", "--root", "/mnt/new", "--no-cache"]).unwrap();
-
-        let Commands::Build(crate::cli::BuildCommands::Launch(args)) = cli.command else {
-            panic!("expected launch command");
-        };
-        assert!(args.no_cache);
-        assert!(!args.fresh);
-    }
-
-    #[test]
-    fn install_accepts_no_cache() {
-        let cli = Cli::try_parse_from(["wright", "install", "zlib", "--no-cache"]).unwrap();
-
-        let Commands::System(SystemCommands::Install(args)) = cli.command else {
-            panic!("expected install command");
-        };
-        assert!(args.no_cache);
-        assert!(!args.force);
-        assert!(!args.fresh);
-    }
-
-    #[test]
-    fn upgrade_accepts_no_cache() {
-        let cli = Cli::try_parse_from(["wright", "upgrade", "all", "--no-cache"]).unwrap();
-
-        let Commands::System(SystemCommands::Upgrade(args)) = cli.command else {
-            panic!("expected upgrade command");
-        };
-        assert!(args.no_cache);
-        assert!(!args.force);
-        assert!(!args.fresh);
-    }
-
-    #[test]
-    fn build_accepts_no_cache_and_dry_run() {
         let cli =
             Cli::try_parse_from(["wright", "build", "zlib", "--no-cache", "--dry-run"]).unwrap();
-
-        let Commands::Build(crate::cli::BuildCommands::Build(args)) = cli.command else {
-            panic!("expected build command");
+        let Commands::Local(LocalCommands::Build(args)) = cli.command else {
+            panic!("expected build");
         };
         assert!(args.no_cache);
         assert!(args.dry_run);
-        assert!(!args.force);
-    }
-
-    #[test]
-    fn build_no_cache_conflicts_with_stage() {
-        assert!(
-            Cli::try_parse_from(["wright", "build", "zlib", "--no-cache", "--stage=check"])
-                .is_err(),
-            "--stage depends on an existing forge, which a cold build has purged"
-        );
-        assert!(
-            Cli::try_parse_from([
-                "wright",
-                "build",
-                "zlib",
-                "--no-cache",
-                "--force-stage=check"
-            ])
-            .is_err(),
-            "--force-stage has no meaning when every checkpoint is denied"
-        );
     }
 }

@@ -223,7 +223,7 @@ wright list --root /mnt/new --long
 wright doctor --root /mnt/new
 
 # File integrity check
-wright check --root /mnt/new
+wright doctor --files --root /mnt/new
 ```
 
 All three should report clean immediately after a successful launch. Boot
@@ -331,17 +331,17 @@ wright doctor
 tar -C /mnt/new -c . | docker import - my-image:latest
 ```
 
-## When to Use `wright provide` Instead
+## When to Use `wright db provide` Instead
 
 `wright launch` is for filling a **fresh** target.  If Wright is being added to
 an **existing** LFS-style system that you built by hand and you only need to
-register what is already on disk, use `wright provide` directly:
+register what is already on disk, use `wright db provide` directly:
 
 ```bash
-wright provide --file /etc/wright/bootstrap.txt
+wright db provide --file /etc/wright/bootstrap.txt
 ```
 
-See the [CLI reference](../reference/cli-reference.md#wright-provide-part-version).
+See the [CLI reference](../reference/cli-reference.md#wright-db-subcommand).
 
 ## Replacing Provided Parts
 

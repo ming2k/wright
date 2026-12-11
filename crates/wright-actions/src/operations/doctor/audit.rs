@@ -151,7 +151,7 @@ pub async fn execute_audit(
     };
 
     if json {
-        return super::print_json(&report);
+        return crate::operations::print_json(&report);
     }
 
     crate::cli_output!(

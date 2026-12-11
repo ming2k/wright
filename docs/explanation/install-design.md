@@ -2,14 +2,14 @@
 
 ## Purpose
 
-`wright install` is not just a thin wrapper around `wright build` and `wright merge`.
+`wright install` is not just a thin wrapper around `wright build --seal` and direct archive deployment.
 It is Wright's high-level convergence command: given plan names or plan paths,
 it moves the live system toward the state described by the current plan tree.
 
-The lower-level commands remain important:
+The lower-level modes remain important:
 
-- `wright build` forges staging directories and creates archives from plans.
-- `wright merge` deploys chosen plan archives to the live system.
+- `wright build --seal` forges staging directories and seals archives from plans.
+- `wright install --no-build` (or `wright install <archive.wright.tar.zst>`) deploys sealed archives directly to the live system.
 
 `wright install` exists because day-to-day maintenance usually wants one higher
 level policy:
@@ -79,7 +79,7 @@ explicit low-level workflow.
 to skip work.
 
 - `parts_dir` is the hand-off between seal and deploy, and the inventory that
-  resolve, remove, and `doctor --repair` consult. It is not consulted to decide
+  direct archive deploys and `wright db repair` consult. It is not consulted to decide
   whether to build.
 - Reuse of prior work lives in two content-addressed layers only: the charge
   marker (`SourceDigest` over the resolved sources) and the CAS (the plan's
@@ -229,7 +229,7 @@ promotion.
 `wright install` is intentionally not:
 
 - a replacement for deep reverse-dependency rebuild workflows
-- a hidden alias for `wright build && wright merge`
+- a hidden alias for `wright build --seal && wright install --no-build`
 - a global rollback boundary across all dependency waves
 - a fully user-programmable policy engine
 
@@ -241,8 +241,8 @@ explicitly.
 
 Use this rule of thumb:
 
-- use `wright build` when you want staging and output directories
-- use `wright merge` when you already have archives and want to deploy them
+- use `wright build` when you want staging and output directories (add `--seal` for archives)
+- use `wright install --no-build` or `wright install <archive.wright.tar.zst>` when you already have archives and want to deploy them without building
 - use `wright install` when you want the live system to converge toward the
   current plans with Wright's default install/upgrade/dependency combo policy
 

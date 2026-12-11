@@ -4,7 +4,10 @@
 # Usage: scripts/install.sh [options]
 #
 # Options:
-#   --prefix DIR     Installation prefix (default: /usr/local, or $PREFIX)
+#   --prefix DIR     Installation prefix (default: /usr, or $PREFIX). This is the
+#                    same path the wright package uses, so a source build replaces
+#                    the packaged one instead of shadowing it. On a distro with
+#                    another package manager, pass --prefix /usr/local.
 #   --destdir DIR    Stage files under DIR, for packaging (default: $DESTDIR)
 #   --sysconfdir DIR Config directory for --with-config (default: /etc)
 #   --with-config    Install wright.toml.example as SYSCONFDIR/wright/wright.toml
@@ -21,7 +24,7 @@
 
 set -eu
 
-PREFIX=${PREFIX:-/usr/local}
+PREFIX=${PREFIX:-/usr}
 DESTDIR=${DESTDIR:-}
 SYSCONFDIR=/etc
 WITH_CONFIG=0
@@ -101,6 +104,12 @@ run() {
 }
 
 if [ "$UNINSTALL" -eq 1 ]; then
+    # Refuse to delete files a wright package owns; that would leave the
+    # package database pointing at missing files.
+    if [ -z "$DESTDIR" ] && [ -e "$BINDIR/wright" ] && command -v wright >/dev/null 2>&1 \
+        && wright info --owner "$BINDIR/wright" >/dev/null 2>&1; then
+        die "$BINDIR/wright is owned by a wright package; use 'wright remove wright' instead"
+    fi
     info "Removing wright from $DESTDIR$PREFIX"
     run rm -f "$BINDIR/wright" \
         "$BASHDIR/wright" "$ZSHDIR/_wright" "$FISHDIR/wright.fish"

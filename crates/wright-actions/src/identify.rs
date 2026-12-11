@@ -416,7 +416,7 @@ mod tests {
             .map(|line| crate::util::term::strip_ansi(line))
             .collect();
 
-        assert_eq!(plain[0], "error: ambiguous target 'x'");
+        assert_eq!(plain[0], "error       ambiguous target 'x'");
         assert!(
             plain
                 .iter()

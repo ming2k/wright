@@ -76,11 +76,13 @@ impl SonameIndex {
                 Ok(p) => p,
                 Err(_) => continue,
             };
-            let (plan, output) = version::parse_dep_ref(&dep_ref).to_plan_output();
-            if !output.is_empty() {
-                allowed_outputs.insert(output);
-            } else {
-                allowed_plans.insert(plan);
+            match version::parse_dep_ref(&dep_ref) {
+                version::DepRef::Specific(_, output) => {
+                    allowed_outputs.insert(output);
+                }
+                version::DepRef::Wildcard(plan) => {
+                    allowed_plans.insert(plan);
+                }
             }
         }
         Self::scan_filtered(parts_dir, |meta| {
@@ -379,18 +381,21 @@ fn targets_for_dep(dep: &str, index: &SonameIndex) -> HashSet<String> {
         Ok(parsed) => parsed,
         Err(_) => return targets,
     };
-    let (plan, output) = version::parse_dep_ref(&dep_ref).to_plan_output();
-    if !output.is_empty() {
-        targets.insert(output);
-    } else if let Some(outs) = index.outputs_of(&plan) {
-        for o in outs {
-            targets.insert(o.clone());
+    match version::parse_dep_ref(&dep_ref) {
+        version::DepRef::Specific(_, output) => {
+            targets.insert(output);
         }
-    } else {
-        // Unknown plan — fall back to treating the whole token as an
-        // output name, which is what bare names degrade to in practice
-        // (single-output plans where plan_name == output_name).
-        targets.insert(plan);
+        version::DepRef::Wildcard(plan) => {
+            if let Some(outs) = index.outputs_of(&plan) {
+                for o in outs {
+                    targets.insert(o.clone());
+                }
+            } else {
+                // Unknown plan — fall back to treating the bare name as an
+                // output name (single-output plans where plan_name == output_name).
+                targets.insert(plan);
+            }
+        }
     }
     targets
 }

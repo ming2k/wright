@@ -31,10 +31,10 @@ were added, a full cascade is unnecessary.
 
 ```bash
 # Packages that link directly against a library
-wright resolve libfoo --rdeps=link
+wright info libfoo --rdeps=link
 
 # The entire chain, regardless of depth
-wright resolve libfoo --rdeps=link --rdeps-depth=0
+wright info libfoo --rdeps=link --rdeps-depth=0
 ```
 
 ## Apply the update safely
@@ -57,8 +57,8 @@ wright upgrade libfoo --force --rdeps=link --rdeps-depth=3
 wright upgrade libfoo --no-rdeps
 ```
 
-Prefer `wright upgrade` over a manual `resolve → build → package →
-merge` pipeline. When a rebuild fails mid-cascade, the manual pipeline leaves
+Prefer `wright upgrade` over a manual `info --rdeps → build --seal →
+install --no-build` pipeline. When a rebuild fails mid-cascade, the manual pipeline leaves
 uninstalled parts behind; `upgrade` tracks which waves completed and resumes
 from the failure point.
 
@@ -79,6 +79,6 @@ No output means the system is consistent.
 - **Use `link_deps`, not `runtime_deps`.** `link_deps` tells Wright which parts
   must be rebuilt when the dependency changes. `runtime_deps` are only needed
   after installation.
-- **Assume bootstrap parts.** Use `wright provide <name> <version>` (or
+- **Assume bootstrap parts.** Use `wright db provide <name> <version>` (or
   `--file` for bulk) for external packages that satisfy the dependency graph
   but are not managed by Wright.

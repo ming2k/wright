@@ -202,74 +202,98 @@ fn format_targets(
     plan_counts: &HashMap<String, usize>,
     long: bool,
 ) -> Vec<String> {
-    parts
+    if !long {
+        return parts
+            .iter()
+            .map(|part| format_target_id(part, plan_counts))
+            .collect();
+    }
+    let rows: Vec<(String, String, String)> = parts
         .iter()
         .map(|part| {
             let target = format_target_id(part, plan_counts);
-            if !long {
-                return target;
-            }
-            if part.origin == Origin::External {
-                let ver = if part.version.is_empty() {
-                    "-"
-                } else {
-                    &part.version
-                };
-                format!("{:<12} {:<24} {}", "external", target, ver)
+            let origin = if part.origin == Origin::External {
+                "external".to_string()
             } else {
-                format!(
-                    "{:<12} {:<24} {:<20}",
-                    part.origin,
-                    target,
-                    ver_rel_arch(&part.version, part.release, &part.arch)
-                )
-            }
+                part.origin.to_string()
+            };
+            let ver = if part.origin == Origin::External {
+                if part.version.is_empty() {
+                    "-".to_string()
+                } else {
+                    part.version.clone()
+                }
+            } else {
+                ver_rel_arch(&part.version, part.release, &part.arch)
+            };
+            (origin, target, ver)
+        })
+        .collect();
+    let origin_w = rows.iter().map(|r| r.0.len()).max().unwrap_or(0);
+    let target_w = rows.iter().map(|r| r.1.len()).max().unwrap_or(0).min(24);
+    rows.into_iter()
+        .map(|(origin, target, ver)| {
+            let t_pad = " ".repeat(target_w.saturating_sub(target.len()));
+            format!("{origin:<origin_w$}  {target}{t_pad}  {ver}")
         })
         .collect()
 }
 
 /// Flat plan names, one per line (pipe-friendly).
 fn format_plans(plans: &[PlanSummary<'_>], long: bool) -> Vec<String> {
+    if !long {
+        return plans.iter().map(|plan| plan.name.to_string()).collect();
+    }
+    let name_w = plans.iter().map(|p| p.name.len()).max().unwrap_or(0).min(24);
     plans
         .iter()
         .map(|plan| {
-            if long {
-                format!(
-                    "{:<24} {}",
-                    plan.name,
-                    ver_rel_arch(plan.version, plan.release, plan.arch)
-                )
-            } else {
-                plan.name.to_string()
-            }
+            let pad = " ".repeat(name_w.saturating_sub(plan.name.len()));
+            format!(
+                "{}{pad}  {}",
+                plan.name,
+                ver_rel_arch(plan.version, plan.release, plan.arch)
+            )
         })
         .collect()
 }
 
 /// Flat part names, one per line (pipe-friendly).
 fn format_parts(parts: &[PartWithPlan], long: bool) -> Vec<String> {
-    parts
+    if !long {
+        return parts.iter().map(|part| part.name.clone()).collect();
+    }
+    let rows: Vec<(String, String, String, String)> = parts
         .iter()
         .map(|part| {
-            if !long {
-                return part.name.clone();
-            }
-            let ver = if part.version.is_empty() {
-                "-"
-            } else {
-                &part.version
-            };
             if part.origin == Origin::External {
-                format!("{:<12} {:<24} {}", "external", part.name, ver)
+                let ver = if part.version.is_empty() {
+                    "-".to_string()
+                } else {
+                    part.version.clone()
+                };
+                ("external".to_string(), part.name.clone(), ver, String::new())
             } else {
-                let plan_info = format!("{} {}", part.plan_name, part.version);
-                format!(
-                    "{:<12} {:<24} {:<20} {}",
-                    part.origin,
-                    part.name,
+                (
+                    part.origin.to_string(),
+                    part.name.clone(),
                     ver_rel_arch(&part.version, part.release, &part.arch),
-                    plan_info
+                    format!("{} {}", part.plan_name, part.version),
                 )
+            }
+        })
+        .collect();
+    let origin_w = rows.iter().map(|r| r.0.len()).max().unwrap_or(0);
+    let name_w = rows.iter().map(|r| r.1.len()).max().unwrap_or(0).min(24);
+    let ver_w = rows.iter().map(|r| r.2.len()).max().unwrap_or(0).min(24);
+    rows.into_iter()
+        .map(|(origin, name, ver, extra)| {
+            let n_pad = " ".repeat(name_w.saturating_sub(name.len()));
+            if extra.is_empty() {
+                format!("{origin:<origin_w$}  {name}{n_pad}  {ver}")
+            } else {
+                let v_pad = " ".repeat(ver_w.saturating_sub(ver.len()));
+                format!("{origin:<origin_w$}  {name}{n_pad}  {ver}{v_pad}  {extra}")
             }
         })
         .collect()

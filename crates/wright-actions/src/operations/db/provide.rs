@@ -53,12 +53,12 @@ pub async fn execute_provide(
 
     let count = entries.len();
     for (n, v) in entries {
-        crate::cli_action!("Providing", "{} {}", n, v);
+        crate::cli_action!("provide", "{} {}", n, v);
         db.provide_part(&n, &v)
             .await
             .map_err(|e| WrightError::DatabaseError(format!("providing {}: {:#}", n, e)))?;
     }
 
-    crate::cli_action!("Finished", "provide: {} entry(s)", count);
+    crate::cli_action!("done", "provided {} entry(s)", count);
     Ok(())
 }

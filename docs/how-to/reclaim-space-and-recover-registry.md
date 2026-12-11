@@ -10,38 +10,13 @@ Scope:
 - It is not about maintaining your distribution's plan tree; see
   [Maintain OS parts](maintain-os-parts.md) for that.
 
-## 1. Measure before you delete
+## 1. Preview reclaimable space before deleting
 
-Start with `wright storage`. It reports the byte size, file count, and
-reclamation rule for every location Wright owns:
-
-```bash
-wright storage
-```
-
-```
-LOCATION          BYTES    FILES  RULE
-forge            2.1 GiB     1204  clean (build workspaces)
-parts           18.4 GiB       96  clean --stale (superseded versions)
-store           11.2 GiB       88  clean --store (entries unlinked from any archive)
-sources          3.0 GiB       41  clean --sources [--older-than-days N]
-logs            14.2 MiB       63  clean --logs (command logs)
-ledger          88.1 MiB      510  clean --ledger [--keep-builds N]
-database         4.1 MiB        1  doctor --snapshot / doctor --repair
-total           34.8 GiB
-deployed        19.9 GiB  (14523 files, deployed footprint)
-```
-
-Every row names the command that reclaims it, and the rule runs both ways: a
-location with no `storage` row has no deletion flag. Do not guess at a flag's
-worth — read its row first.
-
-## 2. Reclaim, one location at a time
-
-Each `clean` flag owns exactly one location and one predicate. Combine them
-freely, and always preview first with `-n`:
+Use `wright clean --all -n` to preview every reclaimable cache bucket and its
+exact byte total without deleting anything, or target one bucket at a time:
 
 ```bash
+wright clean --all -n                  # preview all reclaimable buckets
 wright clean -n                        # workspaces only (the default)
 wright clean --stale -n                # superseded archive versions
 wright clean --store -n                # orphaned CAS cache copies
@@ -49,6 +24,9 @@ wright clean --sources --older-than-days 30 -n
 wright clean --ledger --keep-builds 5 --keep-snapshots 5 -n
 wright clean --logs -n
 ```
+
+For general filesystem totals, use standard Unix tools (`du -sh`, `df -h`);
+for an individual deployed package's footprint, use `wright info <target>`.
 
 The dry run prints the exact removal set **and the byte total**, so you can
 confirm the space is real before committing.
@@ -114,11 +92,11 @@ three most recent are kept:
 
 ```bash
 ls /var/lib/wright/wright.db.pre-migrate-*.bak
-wright doctor --restore /var/lib/wright/wright.db.pre-migrate-v19-to-v20.bak
+wright db restore /var/lib/wright/wright.db.pre-migrate-v19-to-v20.bak
 ```
 
 `VACUUM INTO` is the only safe way to copy a database running in WAL mode — a
-plain `cp` can miss pages committed to the `-wal` sidecar. `--restore` validates
+plain `cp` can miss pages committed to the `-wal` sidecar. `db restore` validates
 the snapshot's header and removes the `-wal`/`-shm` sidecars so the restored
 main file is authoritative.
 
@@ -128,26 +106,26 @@ When there is no usable snapshot — or the damage predates this feature —
 rebuild from the archives:
 
 ```bash
-wright doctor --repair -n     # preview
-wright doctor --repair        # rebuild
+wright db repair -n           # preview
+wright db repair              # rebuild
 wright doctor                 # confirm
 ```
 
-`--repair` reads every archive's `.PARTINFO` and `.FILELIST`, stats each recorded
+`db repair` reads every archive's `.PARTINFO` and `.FILELIST`, stats each recorded
 path against the live root, and replaces the registry in a single transaction.
 It never touches `history`. What it cannot re-derive it reports rather than
 fakes: `installed_at` timestamps are left NULL, and a part's original `origin`
 is preserved only from a best-effort read of the still-openable database.
 
-Take a manual snapshot before a risky action with `wright doctor --snapshot`, which uses
+Take a manual snapshot before a risky action with `wright db snapshot`, which uses
 the same `VACUUM INTO` mechanism.
 
 ## 4. Audit for files Wright does not know about
 
 `wright doctor --drift` walks the managed scope — the same FHS whitelist the seal step
 enforces — and reports files that no deployed part owns. It is the mirror of
-`check --files` (which finds owned files that went missing) and
-`lint --verify` (which finds owned files that changed):
+`doctor --files` (which finds owned files that went missing) and
+`doctor --verify` (which finds owned files that changed):
 
 ```bash
 wright doctor --drift
@@ -159,7 +137,7 @@ The residue includes paths a hook created on purpose, configs a user edited, and
 files a foreign part installed. Review each path and decide — record it against
 a part, or leave it — but never delete on the predicate alone.
 
-Externally provided parts (`wright provide`) record no file paths, so drift audit
+Externally provided parts (`wright db provide`) record no file paths, so drift audit
 cannot tell their content from genuine drift. When any are present, it names
 them in an `external_blind_spot` statement rather than reporting their files as
 drift.

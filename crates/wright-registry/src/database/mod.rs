@@ -415,8 +415,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let db_path = dir.path().join("test.db");
 
-        let _db1 = InstalledDb::open(&db_path, None).await.unwrap();
-        let result = InstalledDb::open(&db_path, None).await;
+        let _db1 = InstalledDb::open(&db_path).await.unwrap();
+        let result = InstalledDb::open(&db_path).await;
         match result {
             Err(ref e) => {
                 let err_msg = format!("{}", e);

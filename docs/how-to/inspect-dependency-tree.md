@@ -1,47 +1,43 @@
 # How to Inspect a Dependency Tree
 
-## Print the Installed Dependency Tree
+## Print the Forward Dependency Tree
 
 ```bash
-wright resolve gtk4 --tree
+wright info gtk4 --tree
 ```
 
-This shows the dependency tree from the installed part database.
+This shows the forward dependency forest for `gtk4`.
 
 ## Show Reverse Dependents
 
 ```bash
-wright resolve gtk4 --tree --rdeps
+wright info gtk4 --tree --rdeps
 ```
 
 ## Limit Depth
 
 ```bash
 # Limit forward dependency depth
-wright resolve gtk4 --tree --deps-depth=2
+wright info gtk4 --tree --deps-depth=2
 
 # Limit reverse dependent depth (e.g. 1-hop direct consumers)
-wright resolve gtk4 --tree --rdeps-depth=1
+wright info gtk4 --tree --rdeps-depth=1
 ```
 
 ## Filter by Dependency Type
 
 ```bash
-wright resolve gtk4 --tree --deps=link
-wright resolve gtk4 --tree --rdeps=link
+wright info gtk4 --tree --deps=link
+wright info gtk4 --tree --rdeps=link
 ```
 
-## Browse the Full Plan Graph in a Browser
+## Pipe Plain Topological Plan Names
+
+Omit `--tree` to print one plan name per line for shell pipelines:
 
 ```bash
-wright graph --web
+wright info openssl --rdeps=link | wright build --force
 ```
 
-This starts a loopback-only web server and opens an interactive graph of
-every discovered plan — installed or not — in your browser. Filter edges by
-dependency domain (`build`, `link`, `runtime`) and nodes by state
-(`installed`, `outdated`, `missing`, `external`), search by plan name, and
-click a node for its details. The page is read-only; stop the server with
-Ctrl-C. See [`wright graph`](../reference/cli-reference.md#wright-graph)
-for the flag table.
-
+See [`wright info`](../reference/cli-reference.md#wright-info-target) for the
+full flag reference.

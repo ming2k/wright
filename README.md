@@ -25,7 +25,7 @@ See [Distribution Model](docs/explanation/distribution-model.md).
 ## Build
 
 ```sh
-scripts/install.sh                 # build + install to /usr/local
+scripts/install.sh                 # build + install to /usr (same path as the wright package)
 scripts/install.sh --with-config   # also seed /etc/wright/wright.toml
 ```
 
@@ -36,8 +36,8 @@ prefix is not writable. See `scripts/install.sh --help` for `--prefix`,
 
 ## Quick Start
 
-`wright install` drives the full source-first pipeline — resolve, build,
-package, merge — in one command:
+`wright install` drives the full source-first pipeline — fetch, build, seal,
+deploy — in one command:
 
 ```bash
 wright install hello
@@ -45,8 +45,8 @@ wright clean --stale
 wright list
 ```
 
-For granular control, run the steps individually instead: `wright build hello`,
-`wright package hello`, then `wright merge hello`.
+For separated unprivileged build and privileged deploy, run: `wright build --seal hello`,
+then `sudo wright install --no-build hello` (or `sudo wright install ./path/to/hello.wright.tar.zst`).
 
 ## Documentation
 

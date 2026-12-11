@@ -14,17 +14,13 @@
 git clone <repo-url>
 cd wright
 cargo build --release
-install -m755 target/release/wright /usr/local/bin/
+sudo install -m755 target/release/wright /usr/bin/   # or: scripts/install.sh
 ```
 
 ## Mental Model
 
-- `wright build` turns plans into staging directories.
-- `wright package` turns build staging directories into local part archives.
-- `wright merge` deploys packaged plan outputs from `parts_dir` onto the live system.
-- `wright install` is the high-level source-first combo workflow: resolve the
- build graph, add missing or outdated dependency plans, build each
- wave, and install or upgrade each wave before continuing.
+- `wright build` turns plans into staging directories (and with `--seal`, into local `.wright.tar.zst` part archives).
+- `wright install` is the primary source-first workflow: fetch, build, seal, and deploy plans onto the live system (or pass `--no-build` / `.wright.tar.zst` paths to deploy pre-built archives directly).
 
 ## First Part
 
@@ -65,20 +61,19 @@ Build and install it with the source-first combo command:
 wright install plans/hello
 ```
 
-Or run the pipeline steps individually:
+Or separate building and deploying:
 
 ```bash
-wright build plans/hello
-wright package plans/hello
-wright merge plans/hello
+wright build --seal plans/hello
+sudo wright install --no-build plans/hello
 ```
 
 ## Verify and Remove
 
 ```bash
 wright list --long
-wright files hello
-wright check hello
+wright info hello --files
+wright doctor hello
 wright remove hello
 ```
 

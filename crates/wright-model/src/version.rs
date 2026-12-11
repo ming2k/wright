@@ -211,16 +211,6 @@ impl DepRef {
             DepRef::Specific(_, o) => Some(o),
         }
     }
-
-    /// Temporary compatibility helper: returns `(plan, output)` using the
-    /// primary output for bare plan names.  Callers that need true wildcard
-    /// expansion should use `plan` and enumerate the plan's outputs instead.
-    pub fn to_plan_output(&self) -> (String, String) {
-        match self {
-            DepRef::Wildcard(plan) => (plan.clone(), plan.clone()),
-            DepRef::Specific(plan, output) => (plan.clone(), output.clone()),
-        }
-    }
 }
 
 /// Parse a dependency reference into a [`DepRef`].
@@ -251,7 +241,6 @@ fn is_valid_dep_component(value: &str) -> bool {
 /// Accepted forms:
 /// - `plan:output` — explicit output reference (`Specific`)
 /// - `plan` — bare plan name, resolves to all outputs (`Wildcard`)
-/// - `:default` is deprecated and resolved to the plan name
 ///
 /// An optional version constraint such as `>= 1.2` may follow the reference.
 pub fn parse_dependency_ref(dep: &str) -> Result<(DepRef, Option<VersionConstraint>)> {
@@ -486,12 +475,10 @@ mod tests {
         let specific = DepRef::Specific("llvm".into(), "clang".into());
         assert_eq!(specific.plan(), "llvm");
         assert_eq!(specific.output(), Some("clang"));
-        assert_eq!(specific.to_plan_output(), ("llvm".into(), "clang".into()));
 
         let wildcard = DepRef::Wildcard("cmake".into());
         assert_eq!(wildcard.plan(), "cmake");
         assert_eq!(wildcard.output(), None);
-        assert_eq!(wildcard.to_plan_output(), ("cmake".into(), "cmake".into()));
     }
 
     #[test]

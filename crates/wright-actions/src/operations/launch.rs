@@ -138,8 +138,8 @@ pub async fn execute_launch(
                 &launch_config.general.parts_dir,
             )?;
             crate::cli_action!(
-                "Dry-run",
-                "would purge {} (upper bound; verified pinned inputs may be retained)",
+                "dry-run",
+                "purge {} (upper bound; verified pinned inputs may be retained)",
                 crate::operations::cache_purge::summary(&purge)
             );
         }
@@ -176,19 +176,16 @@ pub async fn execute_launch(
     // this to launch instead of opening the registry during dispatch, where an
     // invalid target would already have been mutated.
     {
-        let db = InstalledDb::open(
-            db_path,
-            Some(&crate::ledger::dir(&launch_config, Some(db_path))),
-        )
-        .await
-        .map_err(|e| WrightError::context("open target database for recovery", e))?;
+        let db = InstalledDb::open(db_path)
+            .await
+            .map_err(|e| WrightError::context("open target database for recovery", e))?;
         wright_registry::delivery::recover_if_needed(&db).await?;
         crate::transaction::recover_transactions(root_dir, &db).await?;
     }
 
     sync_sources(&plan, &launch_config, root_dir)?;
     write_target_wright_toml(root_dir, &launch_config)?;
-    register_provides(&launch_config, db_path, &plan.provides).await?;
+    register_provides(db_path, &plan.provides).await?;
 
     let part_store = crate::resolve::setup_part_store(&launch_config)?;
     execute_install(InstallRequest {
@@ -315,19 +312,18 @@ fn dedup(v: Vec<PathBuf>) -> Vec<PathBuf> {
 // ── Dry run ────────────────────────────────────────────────────────────
 
 fn print_dry_run(plan: &LaunchPlan, root_dir: &Path, exact: bool, prune: bool) {
-    crate::cli_output!("[dry-run] {} -> {}", plan.label, root_dir.display());
-    crate::cli_output!(
-        "[dry-run] would forge and deploy {} plan(s):",
+    crate::cli_action!(
+        "dry-run",
+        "{} -> {} ({} plans)",
+        plan.label,
+        root_dir.display(),
         plan.targets.len()
     );
     for t in &plan.targets {
         crate::cli_output!("  {t}");
     }
     if !plan.provides.is_empty() {
-        crate::cli_output!(
-            "[dry-run] would assume {} external(s):",
-            plan.provides.len()
-        );
+        crate::cli_action!("dry-run", "assume {} external(s)", plan.provides.len());
         for p in &plan.provides {
             crate::cli_output!("  {} {}", p.name, p.version);
         }
@@ -339,18 +335,25 @@ fn print_dry_run(plan: &LaunchPlan, root_dir: &Path, exact: bool, prune: bool) {
             .filter(|hook| hook.stage == HookStage::PostLaunch)
             .count();
         let finalize = plan.hooks.len() - post;
-        crate::cli_output!(
-            "[dry-run] would run {post} post-launch and {finalize} finalize hook(s)"
+        crate::cli_action!(
+            "dry-run",
+            "run {post} post-launch and {finalize} finalize hook(s)"
         );
     }
     if plan.boot.is_some() {
-        crate::cli_output!("[dry-run] boot contract would be verified after hooks");
+        crate::cli_action!("dry-run", "verify boot contract after hooks");
     }
     if exact {
-        crate::cli_output!("[dry-run] deployed plans outside the folio closure would be rejected");
+        crate::cli_action!(
+            "dry-run",
+            "reject deployed plans outside the folio closure"
+        );
     }
     if prune {
-        crate::cli_output!("[dry-run] deployed plans outside the folio closure would be removed");
+        crate::cli_action!(
+            "dry-run",
+            "remove deployed plans outside the folio closure"
+        );
     }
 }
 
@@ -829,7 +832,7 @@ async fn enforce_closed_world(
         .iter()
         .map(|provide| provide.name.as_str())
         .collect();
-    let db = InstalledDb::open(db_path, Some(&crate::ledger::dir(config, Some(db_path))))
+    let db = InstalledDb::open(db_path)
         .await
         .map_err(|e| WrightError::context("open target database for exactness check", e))?;
     let mut extras = Vec::new();
@@ -863,7 +866,7 @@ async fn enforce_closed_world(
     }
 
     crate::cli_action!(
-        "Pruning",
+        "remove",
         "{} plan(s) outside the folio closure",
         extras.len()
     );
@@ -1013,15 +1016,11 @@ default_isolation = "{isolation}"
     Ok(())
 }
 
-async fn register_provides(
-    config: &GlobalConfig,
-    db_path: &Path,
-    provides: &[FolioProvide],
-) -> Result<()> {
+async fn register_provides(db_path: &Path, provides: &[FolioProvide]) -> Result<()> {
     if provides.is_empty() {
         return Ok(());
     }
-    let db = InstalledDb::open(db_path, Some(&crate::ledger::dir(config, Some(db_path))))
+    let db = InstalledDb::open(db_path)
         .await
         .map_err(|e| WrightError::context("open target database", e))?;
     for p in provides {

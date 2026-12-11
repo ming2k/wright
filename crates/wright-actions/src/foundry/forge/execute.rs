@@ -65,7 +65,7 @@ impl<'a> Forge<'a> {
         Ok(())
     }
 
-    // Legacy single-stage execution for --stage mode (no overlay layering).
+    // Direct single-stage execution for `--stage` mode (no overlay layering).
     pub(super) async fn run_ordered_stage(&self, stage_name: &str) -> Result<()> {
         if stage_name == "configure" {
             let _permit = if let Some(ref s) = self.configure_lock {
@@ -95,11 +95,11 @@ impl<'a> Forge<'a> {
         let pre_hook = format!("pre_{stage_name}");
         if let Some(stage) = self.get_stage(&pre_hook) {
             debug!("Running hook: {pre_hook}");
-            self.run_stage_legacy(&pre_hook, stage, cpu_count).await?;
+            self.run_stage_direct(&pre_hook, stage, cpu_count).await?;
         }
 
         if let Some(stage) = self.get_stage(stage_name) {
-            self.run_stage_legacy(stage_name, stage, cpu_count).await?;
+            self.run_stage_direct(stage_name, stage, cpu_count).await?;
             info!(
                 event = "stage.completed",
                 plan_name = %self.manifest.metadata.name,
@@ -113,7 +113,7 @@ impl<'a> Forge<'a> {
         let post_hook = format!("post_{stage_name}");
         if let Some(stage) = self.get_stage(&post_hook) {
             debug!("Running hook: {post_hook}");
-            self.run_stage_legacy(&post_hook, stage, cpu_count).await?;
+            self.run_stage_direct(&post_hook, stage, cpu_count).await?;
         }
 
         Ok(())
@@ -271,7 +271,7 @@ impl<'a> Forge<'a> {
         Ok(())
     }
 
-    async fn run_stage_legacy(
+    async fn run_stage_direct(
         &self,
         stage_name: &str,
         stage: &PipelineStage,

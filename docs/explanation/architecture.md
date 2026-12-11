@@ -10,15 +10,15 @@ execution without exposing additional commands to users. See
 
 | CLI surface | Role |
 |-------------|------|
-| `wright build` | build plan outputs and maintain archives in `parts_dir` |
-| `wright merge`, `wright upgrade`, `wright install`, `wright launch`, other system subcommands | apply locally available parts to a target root (the live system or a fresh one) |
+| `wright build` | build plan outputs and (with `--seal`) maintain archives in `parts_dir` |
+| `wright install`, `wright upgrade`, `wright remove`, `wright launch`, `wright db` | apply locally available parts or maintain the registry on a target root |
 | `wright image` | package a launched root as squashfs or a hybrid BIOS/UEFI ISO |
 
 ## Data Flow
 
 ```mermaid
 flowchart LR
-    Plan["plan.toml"] --> Resolve["wright resolve"]
+    Plan["plan.toml"] --> Resolve["wright-resolve"]
     Resolve --> ActionGraph["Action DAG"]
     ActionGraph --> Build["wright-actions (Build)"]
     Build --> Staging["staging/"]
@@ -66,9 +66,8 @@ and owns the use cases that drive them.
 
 ### Build-side commands
 
-- `wright resolve` expands dependency and rebuild scope.
-- `wright build` executes sandboxed stages and writes `staging/` and `outputs/`.
-- `wright package` validates output directories and writes `.wright.tar.zst` archives to `parts_dir`.
+- `wright build` executes sandboxed stages, writes `staging/` and `outputs/`, and with `--seal` validates output directories and writes `.wright.tar.zst` archives to `parts_dir`.
+- `wright info --deps` / `--rdeps` inspects dependency and rebuild scope.
 
 ### `wright`
 
@@ -93,12 +92,12 @@ Detailed database schemas and their roles are documented in [Database Design](..
 
 | Artifact | Written by | Read by |
 |----------|-----------|---------|
-| `plan.toml` | user | `wright build`, `wright resolve`, `wright install` |
-| `staging/` | `wright build` (Forge) | `wright package`, user inspection |
-| `outputs/` | `wright build` (Mold) | `wright package` (Seal) |
-| `.wright.tar.zst` | `wright package`, `wright install` (Seal) | `wright merge`, `wright upgrade`, `wright install` |
+| `plan.toml` | user | `wright build`, `wright info`, `wright install`, `wright lint` |
+| `staging/` | `wright build` (Forge) | `wright build --seal`, user inspection |
+| `outputs/` | `wright build` (Mold) | `wright build --seal` (Seal) |
+| `.wright.tar.zst` | `wright build --seal`, `wright install` (Seal) | `wright install`, `wright upgrade`, `wright db repair` |
 | `store/<hash>-<name>.part` | `wright install` (post-seal) | `wright install` (pre-build cache check) |
-| `wright.db` | `wright` | `wright`, `wright resolve`, `wright build`, `wright install` |
+| `wright.db` | `wright` | `wright list`, `wright info`, `wright doctor`, `wright install` |
 | `system.toml` | `wright launch` | `wright image`, user inspection |
 | image manifest | `wright image` | user inspection, release verification |
 

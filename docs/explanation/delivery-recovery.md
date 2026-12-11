@@ -139,7 +139,7 @@ On startup, a **System-class** command runs `delivery::recover_if_needed()`:
 
 Read- and Local-class commands do **not** run recovery: it mutates the
 database, and a query must never write (ADR-0044). A crashed delivery therefore
-stays visible to `wright history` until the next System-class command settles
+stays visible to `wright info --history` until the next System-class command settles
 it.
 
 On re-run, CAS provides pre-built parts for completed forge+seal work, so the

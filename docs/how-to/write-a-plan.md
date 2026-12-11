@@ -827,6 +827,6 @@ Follow this workflow to validate and test your new plan:
 
 4. **Verify output packages**:
    ```bash
-   wright package myplan
+   wright build --seal myplan
    ```
    Confirm that created `.wright.tar.zst` archives in `parts_dir/` contain the expected paths and metadata.

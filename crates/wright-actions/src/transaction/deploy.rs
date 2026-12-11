@@ -421,7 +421,8 @@ async fn warn_about_runtime_dependencies(
                     continue;
                 }
             };
-            let (_, output_name) = version::parse_dep_ref(&dep_ref).to_plan_output();
+            let parsed_ref = version::parse_dep_ref(&dep_ref);
+            let output_name = parsed_ref.output().unwrap_or_else(|| parsed_ref.plan()).to_string();
 
             if let Some(candidate) = resolved_map.get(&output_name) {
                 let (upstream, full) = batch_versions

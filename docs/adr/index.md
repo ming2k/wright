@@ -33,7 +33,7 @@
 | [ADR-0029](0029-engine-owned-boundary-mapping.md) | Engine-owned mapping between sibling workspace crates | Superseded by ADR-0048 |
 | [ADR-0030](0030-single-database.md) | Single database for system state | Accepted |
 | [ADR-0031](0031-folio-manifest-amendments.md) | Folio manifest amendments (hooks, `<name>.toml`, no `[config]`/`arch`) | Accepted |
-| [ADR-0032](0032-cli-surface-consistency.md) | CLI surface consistency conventions | Accepted (`-c` row and dry-run inversion superseded by ADR-0040) |
+| [ADR-0032](0032-cli-surface-consistency.md) | CLI surface consistency conventions | Accepted (refined by ADR-0040, ADR-0069) |
 | [ADR-0033](0033-plan-source-snapshots.md) | Plan-source snapshots in parts and the registry | Accepted (persistence amended by ADR-0041) |
 | [ADR-0034](0034-plan-output-namespaces-and-part-layout.md) | Plan/output namespaces and plan-qualified part layout | Accepted (bare-name containment refined by ADR-0063) |
 | [ADR-0035](0035-git-fetch-via-gitoxide.md) | Git source fetching via gitoxide (gix) | Accepted |
@@ -44,8 +44,8 @@
 | [ADR-0040](0040-clean-prune-consolidation-and-fresh-flag.md) | Consolidate maintenance deletion into `clean`; rename the from-scratch forge flag to `--fresh` | Accepted |
 | [ADR-0041](0041-file-backed-ledger.md) | File-backed ledger: build records, snapshot files, and `.BUILDINFO` | Accepted |
 | [ADR-0042](0042-single-writer-actor-rusqlite.md) | Single-Writer Actor and Concurrent Readers via rusqlite (replacing sqlx) | Accepted |
-| [ADR-0043](0043-registry-as-derived-index-and-maintenance-surface.md) | Registry as a derived index: measure with `usage`, snapshot before migration, rebuild with `db reindex`, reclaim `store`/`sources`/`ledger`, report drift with `audit` | Proposed |
-| [ADR-0044](0044-command-privilege-classes-and-read-only-query-path.md) | Command privilege classes (Read/Local/System) and a genuinely read-only query path | Proposed |
+| [ADR-0043](0043-registry-as-derived-index-and-maintenance-surface.md) | Registry as a derived index: snapshot, rebuild, reclaim, and drift audit | Accepted (CLI surface refined by ADR-0069) |
+| [ADR-0044](0044-command-privilege-classes-and-read-only-query-path.md) | Command privilege classes (Read/Local/System) and a genuinely read-only query path | Accepted (enforced cleanly by ADR-0069) |
 | [ADR-0045](0045-deterministic-abi-extraction-and-rebuild-inhibition.md) | Deterministic ABI extraction and reverse rebuild inhibition | Accepted |
 | [ADR-0046](0046-scoped-dependency-resolution-and-update-containment.md) | Scoped dependency resolution and update containment | Accepted |
 | [ADR-0047](0047-bidirectional-subgraph-expansion-and-blast-radius-control.md) | Bidirectional subgraph expansion and blast radius control | Accepted |
@@ -62,10 +62,12 @@
 | [ADR-0058](0058-fine-grained-consumer-abi-intersection-and-gnu-symbol-versioning.md) | Fine-grained consumer ABI intersection and GNU symbol versioning | Accepted |
 | [ADR-0059](0059-width-safe-single-line-terminal-output.md) | Width-safe single-line terminal output and diagnostic panels | Superseded by ADR-0061 |
 | [ADR-0060](0060-typed-diagnostics-and-single-fatal-error-boundary.md) | Typed diagnostics and a single fatal-error boundary | Accepted (visual gutter layout refined by ADR-0061) |
-| [ADR-0061](0061-three-phase-pipeline-viewport-and-gutterless-diagnostics.md) | Three-phase pipeline viewport, causal resolution table, and gutterless diagnostics | Accepted (Stage 1 row layout extended by ADR-0062) |
-| [ADR-0062](0062-install-route-column-in-resolution-table.md) | Install-route column in the resolution table | Accepted |
+| [ADR-0061](0061-three-phase-pipeline-viewport-and-gutterless-diagnostics.md) | Three-phase pipeline viewport, causal resolution table, and gutterless diagnostics | Superseded by ADR-0068 |
+| [ADR-0062](0062-install-route-column-in-resolution-table.md) | Install-route column in the resolution table | Superseded by ADR-0068 |
 | [ADR-0063](0063-bare-name-containment-resolution.md) | Bare names that name a plan's own output resolve to the plan | Accepted |
 | [ADR-0064](0064-system-closure-boot-contract-and-image-output.md) | System closure: rooted target state, boot contracts, and image output | Accepted |
 | [ADR-0065](0065-strict-install-upgrade-boundary-and-rdeps-opt-out.md) | Strict command boundary between `install` and `upgrade`, and explicit `--no-rdeps` | Accepted |
 | [ADR-0066](0066-scalable-plan-repository-architecture.md) | Scalable plan repository architecture (flat identity, sharded layout, and tier policy) | Accepted |
 | [ADR-0067](0067-folios-live-in-plan-repositories.md) | Folios live in plan repositories | Accepted |
+| [ADR-0068](0068-compact-ledger-and-live-deck-cli.md) | Compact dual-axis CLI: flat preview, append-only ledger, and live deck | Accepted |
+| [ADR-0069](0069-atomic-orthogonal-cli-surface.md) | Atomic orthogonal 12-command CLI surface and strict privilege separation | Accepted |

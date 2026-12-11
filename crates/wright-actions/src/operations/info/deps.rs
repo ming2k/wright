@@ -7,7 +7,7 @@ use crate::resolve::{
     create_execution_plan, resolve_build_set,
 };
 
-pub struct ResolveRequest {
+pub struct DepsRequest {
     pub db_path: std::path::PathBuf,
     pub targets: Vec<String>,
     pub deps: DepDomain,
@@ -17,10 +17,11 @@ pub struct ResolveRequest {
     pub deps_depth: Option<usize>,
     pub rdeps_depth: Option<usize>,
     pub tree: bool,
+    pub json: bool,
 }
 
-pub async fn execute_resolve(request: ResolveRequest, config: &GlobalConfig) -> Result<()> {
-    let ResolveRequest {
+pub async fn execute_deps(request: DepsRequest, config: &GlobalConfig) -> Result<()> {
+    let DepsRequest {
         db_path,
         targets,
         deps,
@@ -30,6 +31,7 @@ pub async fn execute_resolve(request: ResolveRequest, config: &GlobalConfig) -> 
         deps_depth,
         rdeps_depth,
         tree,
+        json,
     } = request;
     let graph_domain = deps | rdeps;
     let mut resolved = resolve_build_set(
@@ -50,6 +52,10 @@ pub async fn execute_resolve(request: ResolveRequest, config: &GlobalConfig) -> 
     .await?
     .names;
     resolved.sort();
+
+    if json {
+        return crate::operations::print_json(&resolved);
+    }
 
     if !tree {
         for name in resolved {

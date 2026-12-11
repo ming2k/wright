@@ -317,12 +317,13 @@ async fn test_install_command_resolves_plan_name_to_all_outputs() {
         targets: vec!["split-plan".to_string()],
         deps: None,
         deps_depth: None,
+        no_build: false,
+        nodeps: false,
         force: false,
         fresh: false,
         no_cache: false,
         dry_run: false,
         yes: true,
-        root: None,
     };
     let ctx = Context::new_borrowed(&config, db_path.clone(), root.clone(), 0, false);
     install::run(cmd, &ctx).await.unwrap();
@@ -330,7 +331,7 @@ async fn test_install_command_resolves_plan_name_to_all_outputs() {
     assert!(root.join("usr/bin/x").exists());
     assert!(root.join("usr/bin/y").exists());
 
-    let db = InstalledDb::open(&db_path, None).await.unwrap();
+    let db = InstalledDb::open(&db_path).await.unwrap();
     assert!(db.get_part("x").await.unwrap().is_some());
     assert!(db.get_part("y").await.unwrap().is_some());
 }
@@ -363,12 +364,13 @@ async fn test_install_rejects_outdated_target_and_points_at_upgrade() {
         targets: vec!["split-plan".to_string()],
         deps: None,
         deps_depth: None,
+        no_build: false,
+        nodeps: false,
         force: false,
         fresh: false,
         no_cache: false,
         dry_run: false,
         yes: true,
-        root: None,
     };
 
     let ctx = Context::new_borrowed(&config, db_path.clone(), root.clone(), 0, false);
@@ -389,7 +391,7 @@ async fn test_install_rejects_outdated_target_and_points_at_upgrade() {
     );
 
     // The rejection is read-only: the v1.0.0 deployment is untouched.
-    let db = InstalledDb::open(&db_path, None).await.unwrap();
+    let db = InstalledDb::open(&db_path).await.unwrap();
     assert_eq!(
         db.get_plan("split-plan").await.unwrap().unwrap().version,
         "1.0.0"
@@ -484,7 +486,7 @@ async fn test_successful_install_removes_rollback_journal() {
     let state = tempfile::tempdir().unwrap();
     let db_path = state.path().join("wright.db");
     let journal_path = db_path.with_extension("journal");
-    let db = InstalledDb::open(&db_path, None).await.unwrap();
+    let db = InstalledDb::open(&db_path).await.unwrap();
     let root = tempfile::tempdir().unwrap();
     let archive = build_hello_archive().await;
 

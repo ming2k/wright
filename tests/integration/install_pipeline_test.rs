@@ -72,12 +72,13 @@ runtime_deps = ["wayland"]
         targets: vec!["wayland-utils".to_string()],
         deps: Some(DomainArg::All),
         deps_depth: Some(0),
+        no_build: false,
+        nodeps: false,
         force: false,
         fresh: false,
         no_cache: false,
         dry_run: true,
         yes: true,
-        root: None,
     };
 
     let ctx = Context::new_borrowed(&config, db_path.clone(), root.clone(), 2, false);

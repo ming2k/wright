@@ -1,9 +1,10 @@
-//! Typed diagnostic rendering and the single fatal-error boundary (ADR-0060, ADR-0061).
+//! Typed diagnostic rendering and the single fatal-error boundary (ADR-0060, ADR-0068).
 //!
 //! Commands return `Result`; the binary entry point calls
 //! [`report_fatal_error`]. Rendering consumes [`Diagnostic`] fields directly
-//! and uses clean 0/2/4-space indentation without `-->`, `|`, or `=` gutters
-//! so terminal output and build log tails remain cleanly copy-pasteable.
+//! and uses clean 0/2-space indentation aligned to the column-12 spine without
+//! `-->`, `|`, or `=` gutters so terminal output and build log tails remain
+//! cleanly copy-pasteable.
 
 use std::error::Error;
 use std::path::{Path, PathBuf};
@@ -18,24 +19,48 @@ use crate::util::logging::{
 use crate::util::progress;
 use crate::util::term;
 
-/// Structured drill-down extracted from a failed build task for inline
-/// rendering inside the `Executing` viewport (ADR-0061).
+/// Structured drill-down extracted from a failed task for inline rendering
+/// in the append-only ledger (ADR-0068). Preserves every typed diagnostic
+/// field (`location`, `expected`/`actual` notes, stage log tail, `log_path`,
+/// `help`) so source integrity or network failures never lose actionable data.
 #[derive(Debug, Clone, Default)]
 pub struct StageFailureDrilldown {
     pub summary_line: String,
+    pub location: Option<PathBuf>,
+    pub notes: Vec<String>,
     pub tail_lines: Vec<String>,
     pub log_path: Option<PathBuf>,
+    pub help: Option<String>,
 }
 
-/// Extract inline drill-down details from a task error for the `Executing` viewport.
+/// Extract inline drill-down details from a task error for the ledger.
 pub fn extract_stage_failure_drilldown(err: &(dyn Error + 'static)) -> StageFailureDrilldown {
     let diagnostic = diagnostic_from_error(err);
-    let summary_line = diagnostic
+    let stage_note = diagnostic
         .notes
         .iter()
         .find(|n| n.contains("failed with exit code") || n.contains("exited with code"))
-        .cloned()
+        .cloned();
+    let summary_line = stage_note
+        .clone()
         .unwrap_or_else(|| diagnostic.headline.clone());
+    let mut notes = Vec::new();
+    if stage_note.is_some() && !diagnostic.headline.is_empty() && diagnostic.headline != summary_line
+    {
+        let headline = term::sanitize_single_line(&diagnostic.headline);
+        if !headline.starts_with("failed to build package") {
+            notes.push(headline);
+        }
+    }
+    for note in &diagnostic.notes {
+        if stage_note.as_deref() == Some(note.as_str()) {
+            continue;
+        }
+        let clean = term::sanitize_terminal_text(note).replace('\t', "    ");
+        if !clean.trim().is_empty() {
+            notes.push(clean);
+        }
+    }
     let tail_lines = diagnostic
         .log_path
         .as_deref()
@@ -43,9 +68,67 @@ pub fn extract_stage_failure_drilldown(err: &(dyn Error + 'static)) -> StageFail
         .unwrap_or_default();
     StageFailureDrilldown {
         summary_line: term::sanitize_single_line(&summary_line),
+        location: diagnostic.location,
+        notes,
         tail_lines,
         log_path: diagnostic.log_path,
+        help: diagnostic.help.map(|h| term::sanitize_single_line(&h)),
     }
+}
+
+/// Render the attached 2-space column-12 detail rows for a [`StageFailureDrilldown`].
+pub(crate) fn format_drilldown_details(drilldown: &StageFailureDrilldown) -> Vec<String> {
+    let options = RenderOptions::terminal();
+    let mut lines = Vec::new();
+
+    if let Some(ref location) = drilldown.location {
+        push_labeled(
+            &mut lines,
+            "location",
+            &term::sanitize_single_line(&location.display().to_string()),
+            options,
+        );
+    }
+
+    for note in &drilldown.notes {
+        for line in note.lines() {
+            let trimmed = line.trim_start();
+            if let Some(rest) = trimmed.strip_prefix("expected:") {
+                push_labeled(&mut lines, "expected", rest.trim(), options);
+            } else if let Some(rest) = trimmed.strip_prefix("actual:") {
+                push_labeled(&mut lines, "actual", rest.trim(), options);
+            } else {
+                let row = format!("  {line}");
+                lines.push(match options.width {
+                    Some(w) => term::truncate_ansi(&row, w, "..."),
+                    None => row,
+                });
+            }
+        }
+    }
+
+    for tail_line in &drilldown.tail_lines {
+        let row = format!("  {tail_line}");
+        lines.push(match options.width {
+            Some(w) => term::truncate_ansi(&row, w, "..."),
+            None => row,
+        });
+    }
+
+    if let Some(ref log_path) = drilldown.log_path {
+        push_labeled(
+            &mut lines,
+            "log",
+            &term::sanitize_single_line(&log_path.display().to_string()),
+            options,
+        );
+    }
+
+    if let Some(ref help) = drilldown.help {
+        push_labeled(&mut lines, "help", help, options);
+    }
+
+    lines
 }
 
 /// Width and colour decisions for one diagnostic render.
@@ -270,7 +353,7 @@ fn format_diagnostic_body(
 
     if !tail.is_empty() {
         for line in &tail {
-            lines.push(format!("    {line}"));
+            lines.push(format!("  {line}"));
         }
     }
 
@@ -316,7 +399,7 @@ pub fn report_bootstrap_error(diagnostic: &Diagnostic) {
 
 /// The single fatal-error boundary used by the binary entry point.
 pub fn report_fatal_error(err: &WrightError, log_path: &Path) {
-    let viewport_already_rendered = progress::has_rendered_viewport_failure();
+    let deck_already_rendered = progress::has_rendered_deck_failure();
     progress::clear();
     progress::stop();
     suppress_cli_output();
@@ -349,11 +432,9 @@ pub fn report_fatal_error(err: &WrightError, log_path: &Path) {
         _ => format_failure_report_body(err, log_path, display_options),
     };
 
-    // When an interactive TTY viewport already settled the inline failure
-    // drill-down and Summary in place, avoid dumping a duplicate block below
-    // Summary. On non-TTY (pipes, CI, integration tests) or standalone errors,
-    // print the full diagnostic block.
-    if !viewport_already_rendered {
+    // When the live deck already settled the inline failure drill-down and
+    // closing `failed` summary into scrollback, avoid dumping a duplicate block.
+    if !deck_already_rendered {
         for line in fit_report(display_body, display_options) {
             progress::term_println(&line);
         }
@@ -646,7 +727,7 @@ mod tests {
         let plain: Vec<String> = lines.iter().map(|l| term::strip_ansi(l)).collect();
         assert_eq!(
             plain[0],
-            "error: failed to verify integrity of `zlib.tar.gz`"
+            "error       failed to verify integrity of `zlib.tar.gz`"
         );
         assert_eq!(plain[1], "  location  /var/cache/zlib.tar.gz");
         assert_eq!(plain[2], "  expected  aaa");
@@ -758,6 +839,42 @@ mod tests {
                 .iter()
                 .any(|line| line.contains("fix the compiler error")),
             "per-task help missing: {plain:?}"
+        );
+    }
+
+    #[test]
+    fn drilldown_preserves_integrity_fields_and_help() {
+        let err = WrightError::diagnostic(
+            Diagnostic::new("failed to verify integrity of `openssl-3.3.2.tar.gz`")
+                .location("/var/cache/pkg/sources/openssl-3.3.2.tar.gz")
+                .note("expected: e3b0")
+                .note("actual: 8f43")
+                .help("run `wright clean --sources` to re-fetch"),
+        );
+        let drilldown = extract_stage_failure_drilldown(&err);
+        let details: Vec<String> = format_drilldown_details(&drilldown)
+            .into_iter()
+            .map(|l| term::strip_ansi(&l))
+            .collect();
+        assert!(
+            details
+                .iter()
+                .any(|l| l == "  location  /var/cache/pkg/sources/openssl-3.3.2.tar.gz"),
+            "location missing: {details:?}"
+        );
+        assert!(
+            details.iter().any(|l| l == "  expected  e3b0"),
+            "expected missing: {details:?}"
+        );
+        assert!(
+            details.iter().any(|l| l == "  actual    8f43"),
+            "actual missing: {details:?}"
+        );
+        assert!(
+            details
+                .iter()
+                .any(|l| l.starts_with("  help      run `wright clean --sources`")),
+            "help missing: {details:?}"
         );
     }
 

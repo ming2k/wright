@@ -197,10 +197,7 @@ retry_count = 3
 
     /// Seed one row per output with a synthetic file ownership record.
     pub async fn seed(&self, plans: &[(&str, &[&str])]) {
-        let ledger = self.dir.path().join("ledger");
-        let db = InstalledDb::open(&self.db_path, Some(&ledger))
-            .await
-            .unwrap();
+        let db = InstalledDb::open(&self.db_path).await.unwrap();
         for &(plan, outputs) in plans {
             let plan_id = db
                 .insert_plan(NewPlan {

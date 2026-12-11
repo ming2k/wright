@@ -25,11 +25,8 @@ use tracing::info;
 
 use crate::config::GlobalConfig;
 use crate::resolve::BuildExecutionPlan;
-use crate::util::diagnostic::{extract_stage_failure_drilldown, report_task_failure};
-use crate::util::progress::{
-    PipelineViewportGuard, ViewportPlanSpec, ViewportWaveSpec, viewport_activate_wave,
-    viewport_fail_plan, viewport_finish_plan,
-};
+use crate::util::diagnostic::extract_stage_failure_drilldown;
+use crate::util::progress::{LiveDeckGuard, deck_fail_plan, deck_finish_plan};
 use wright_model::pipeline::{PipelineNode, PlanOutcome};
 
 pub struct DriveOptions<'a> {
@@ -59,15 +56,18 @@ where
     let task_fn = Arc::new(tokio::sync::Mutex::new(task_fn));
     let semaphore = Arc::new(Semaphore::new(concurrency.max(1)));
     let total_batches = plan.batches().len();
-    let wave_specs = build_drive_wave_specs(plan);
-    let mut viewport_guard = PipelineViewportGuard::begin(wave_specs, options.quiet);
+    let total_plans = plan
+        .build_set()
+        .iter()
+        .map(|t| BuildExecutionPlan::task_base_name(t))
+        .collect::<HashSet<_>>()
+        .len();
+    let mut deck_guard = LiveDeckGuard::begin(total_plans, options.quiet);
 
     for (batch_idx, batch) in plan.batches().iter().enumerate() {
         if *cancel.borrow() {
             return Err(WrightError::Cancelled);
         }
-
-        viewport_activate_wave(batch_idx);
 
         let current_batch = batch_idx + 1;
         if !options.quiet {
@@ -92,7 +92,15 @@ where
         .await
         {
             if !matches!(err, WrightError::Cancelled) {
-                viewport_guard.finish_with_summary(started.elapsed());
+                let blocked = plan
+                    .batches()
+                    .iter()
+                    .skip(batch_idx + 1)
+                    .flat_map(|b| b.iter())
+                    .map(|t| BuildExecutionPlan::task_base_name(t))
+                    .collect::<HashSet<_>>()
+                    .len();
+                deck_guard.finish(started.elapsed(), blocked);
             }
             return Err(err);
         }
@@ -106,59 +114,9 @@ where
         );
     }
 
-    viewport_guard.finish_with_summary(started.elapsed());
+    deck_guard.finish(started.elapsed(), 0);
 
     Ok(())
-}
-
-fn build_drive_wave_specs(plan: &BuildExecutionPlan) -> Vec<ViewportWaveSpec> {
-    let batches = plan.batches();
-    let mut wave_bases: Vec<Vec<String>> = Vec::with_capacity(batches.len());
-    let mut specs = Vec::with_capacity(batches.len());
-
-    for (wave_idx, batch) in batches.iter().enumerate() {
-        let mut seen = HashSet::new();
-        let mut plans = Vec::new();
-        let mut bases_this_wave = Vec::new();
-        for task in batch {
-            let base = BuildExecutionPlan::task_base_name(task).to_string();
-            if !seen.insert(base.clone()) {
-                continue;
-            }
-            bases_this_wave.push(base.clone());
-            let blocker = if wave_idx == 0 {
-                None
-            } else {
-                let deps: Vec<String> = plan
-                    .deps_for_task(task)
-                    .iter()
-                    .map(|d| BuildExecutionPlan::task_base_name(d).to_string())
-                    .collect();
-                (0..wave_idx)
-                    .rev()
-                    .find_map(|prev_idx| {
-                        deps.iter()
-                            .find(|d| wave_bases[prev_idx].contains(d))
-                            .cloned()
-                    })
-                    .or_else(|| {
-                        wave_bases
-                            .get(wave_idx.saturating_sub(1))
-                            .and_then(|w| w.first().cloned())
-                    })
-            };
-            plans.push(ViewportPlanSpec {
-                name: base,
-                nodes: PipelineNode::BUILD_ONLY_CHAIN.to_vec(),
-                blocker,
-                is_rebuild: false,
-                is_cached: false,
-            });
-        }
-        wave_bases.push(bases_this_wave);
-        specs.push(ViewportWaveSpec { plans });
-    }
-    specs
 }
 
 /// Run one batch to completion and settle its failures.
@@ -212,16 +170,13 @@ where
 
     while let Some((task, result)) = stream.next().await {
         pending -= 1;
-        crate::util::progress::task_finished();
+        let _ = pending;
         match result {
             Ok(()) => {
                 let base = BuildExecutionPlan::task_base_name(&task);
-                viewport_finish_plan(base, PlanOutcome::Built);
+                deck_finish_plan(base, PlanOutcome::Built);
             }
             Err(error) => {
-                // A task failing because we reaped it on Ctrl-C is a
-                // cancellation, not a build error — swallow it in favour of
-                // the single "cancelled by user" outcome at batch end.
                 if *cancel.borrow() {
                     cancelled = true;
                     continue;
@@ -239,14 +194,7 @@ where
                 } else {
                     PipelineNode::Fetch
                 };
-                viewport_fail_plan(base, failed_node, drilldown);
-                // Announce immediately only while siblings are still
-                // running; the failure that empties the batch is carried
-                // by the terminal failure report alone — announcing both
-                // would print the same failure twice.
-                if pending > 0 {
-                    report_task_failure(&task, false, &error);
-                }
+                deck_fail_plan(base, failed_node, drilldown);
                 failures.push(TaskFailure::failed(task, error));
             }
         }

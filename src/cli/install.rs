@@ -1,5 +1,4 @@
 use clap::Args;
-use std::path::PathBuf;
 
 #[cfg(with_handlers)]
 use crate::cli::common::Context;
@@ -23,73 +22,87 @@ Examples:
   wright install zlib --no-cache
   wright install ./plans/bash
   wright install @core
+  wright install ./zlib-1.3.1-1-x86_64.wright.tar.zst
+  wright install --no-build zlib
   wright install zlib --force";
 
 #[derive(Args)]
 #[command(
-    long_about = "Install uninstalled plans to the local system.\n\nTargets may be plan names, plan directories, or folio names prefixed with '@'. Wright resolves requested targets, pulls in any missing forward dependencies (build, link, and runtime), forges what is needed in dependency waves, seals outputs, and merges each completed wave onto the live system.\n\nAlready-installed up-to-date plans are skipped (use `--force` to rebuild and redeploy them). Already-installed outdated plans are rejected; use `wright upgrade` to update them.",
+    long_about = "Install targets onto the system.\n\n\
+                  Targets may be plan names, plan directories, folio names prefixed with '@', \
+                  or `.wright.tar.zst` part archive paths. Plan targets resolve missing forward \
+                  dependencies, build what is needed, seal outputs, and deploy onto the target root.\n\n\
+                  Passing `.wright.tar.zst` archive paths (or `--no-build` with plan/output names) \
+                  deploys pre-built archives directly without invoking the builder.\n\n\
+                  Already-installed up-to-date plans are skipped (use `--force` to rebuild and \
+                  redeploy them). Already-installed outdated plans are rejected; use `wright upgrade` \
+                  to update them.",
     after_help = WRIGHT_INSTALL_AFTER_HELP_FULL
 )]
 pub struct InstallArgs {
-    /// Plan names, plan directories, or folio names prefixed with '@'
+    /// Plan names, plan directories, '@folio' names, or `.wright.tar.zst` archive paths
     #[arg(value_name = "TARGET")]
     pub targets: Vec<String>,
 
-    /// Expand forward dependencies: `link` follows ABI-sensitive link dependencies,
-    /// `runtime` runtime dependencies, `build` build dependencies, `all` all of
-    /// them. Bare `--deps` means `all`; when omitted, all domains are followed.
+    /// Expand forward dependencies: `link`, `runtime`, `build`, or `all`.
+    /// Bare `--deps` means `all`; when omitted, all domains are followed.
     #[arg(
         short = 'd',
         long = "deps",
         value_enum,
         num_args = 0..=1,
-        default_missing_value = "all"
+        default_missing_value = "all",
+        conflicts_with = "no_build"
     )]
     pub deps: Option<DomainArg>,
 
-    /// Maximum depth for forward dependency expansion (`0` means unlimited, upgrading entire bottom-up chain).
-    /// Bare `--deps-depth` or `--deep` defaults to `0`.
+    /// Maximum depth for forward dependency expansion (`0` means unlimited).
+    /// Bare `--deps-depth` defaults to `0`.
     #[arg(
         long,
         value_name = "N",
         num_args = 0..=1,
         default_missing_value = "0",
-        alias = "deep",
-        alias = "upgrade-deps"
+        conflicts_with = "no_build"
     )]
     pub deps_depth: Option<usize>,
 
+    /// Deploy pre-built archives from `parts_dir` without forging or pulling dependencies
+    #[arg(long, conflicts_with_all = ["fresh", "no_cache"])]
+    pub no_build: bool,
+
+    /// Skip runtime dependency warnings when deploying archives directly
+    #[arg(long)]
+    pub nodeps: bool,
+
     /// Force a from-scratch rebuild and redeploy even if matching parts
-    /// already exist. Implies `--fresh`.
+    /// already exist. Implies `--fresh` for plan installs.
     #[arg(long, short = 'f')]
     pub force: bool,
 
     /// Wipe the forge workspace (source and working trees) before building,
-    /// so parts that need building are forged from scratch. Unlike `--force`,
-    /// this does not redeploy parts that are already up to date. Composable
-    /// with `--force`.
+    /// so parts that need building are forged from scratch.
     #[arg(long, short = 'c')]
     pub fresh: bool,
 
     /// Cold install: transactionally purge the source cache and the CAS store
     /// (verified pinned http inputs are kept), then rebuild the selected plans
-    /// from freshly fetched sources, bypassing all cached artifacts. Stronger
-    /// than `--fresh`, which clears only the per-plan forge workspace. Combine
-    /// with `--dry-run` to preview what would be purged.
+    /// from freshly fetched sources, bypassing all cached artifacts.
     #[arg(long)]
     pub no_cache: bool,
 
-    /// Preview what would be forged and deployed without making any changes
+    /// Preview what would be built and deployed without making any changes
     #[arg(long, short = 'n')]
     pub dry_run: bool,
 
     /// Assume yes for the interactive transaction confirmation
     #[arg(long, short = 'y')]
     pub yes: bool,
+}
 
-    /// Alternate root directory for file operations
-    #[arg(long)]
-    pub root: Option<PathBuf>,
+#[cfg(with_handlers)]
+fn is_archive_path(arg: &str) -> bool {
+    arg.ends_with(".wright.tar.zst")
 }
 
 #[cfg(with_handlers)]
@@ -106,11 +119,52 @@ pub async fn run(args: InstallArgs, ctx: &Context<'_>) -> Result<()> {
         use std::io::IsTerminal;
         if !std::io::stdin().is_terminal() {
             return Err(WrightError::ForgeError(
-                "no targets received from stdin; did the resolve succeed?".into(),
+                "no targets received from stdin".into(),
             ));
         }
         return Err(WrightError::ForgeError(
-            "no targets specified (pass plan names, folio names prefixed with '@', or paths as arguments or via stdin)".into(),
+            "no targets specified (pass plan names, '@folio', paths, or `.wright.tar.zst` archives)"
+                .into(),
+        ));
+    }
+
+    let archive_count = targets.iter().filter(|t| is_archive_path(t)).count();
+    if archive_count > 0 && archive_count < targets.len() {
+        return Err(WrightError::ValidationError(
+            "cannot mix `.wright.tar.zst` archive paths and plan targets in the same `wright install` invocation"
+                .into(),
+        ));
+    }
+
+    // Direct archive deployment (`.wright.tar.zst` paths) or pre-built inventory
+    // deployment (`--no-build`).
+    if archive_count > 0 || args.no_build {
+        if archive_count > 0 && (args.fresh || args.no_cache || args.deps.is_some() || args.deps_depth.is_some()) {
+            return Err(WrightError::ValidationError(
+                "`--fresh`, `--no-cache`, `--deps`, and `--deps-depth` cannot be used when installing `.wright.tar.zst` archives directly"
+                    .into(),
+            ));
+        }
+        return crate::operations::install::execute_archive_install(
+            crate::operations::install::ArchiveInstallRequest {
+                targets,
+                force: args.force,
+                nodeps: args.nodeps,
+                explicit_paths: archive_count > 0,
+                dry_run: args.dry_run,
+                config: ctx.config(),
+                db_path: &ctx.db_path,
+                root_dir: &ctx.root_dir,
+                part_store: &part_store,
+            },
+        )
+        .await;
+    }
+
+    if args.nodeps {
+        return Err(WrightError::ValidationError(
+            "`--nodeps` only applies when installing `.wright.tar.zst` archives or using `--no-build`"
+                .into(),
         ));
     }
 
@@ -182,11 +236,15 @@ mod tests {
     }
 
     #[test]
-    fn install_rejects_removed_upgrade_flags() {
+    fn install_rejects_removed_flags_and_aliases() {
         assert!(TestCli::try_parse_from(["install", "optics"]).is_ok());
+        assert!(TestCli::try_parse_from(["install", "--no-build", "optics"]).is_ok());
+        assert!(TestCli::try_parse_from(["install", "./optics-1.0-1-x86_64.wright.tar.zst"]).is_ok());
         assert!(TestCli::try_parse_from(["install", "optics", "--rdeps"]).is_err());
         assert!(TestCli::try_parse_from(["install", "optics", "--rdeps-depth=1"]).is_err());
         assert!(TestCli::try_parse_from(["install", "optics", "--no-inhibit-rebuild"]).is_err());
         assert!(TestCli::try_parse_from(["install", "optics", "--match=outdated"]).is_err());
+        assert!(TestCli::try_parse_from(["install", "optics", "--deep"]).is_err());
+        assert!(TestCli::try_parse_from(["install", "optics", "--upgrade-deps"]).is_err());
     }
 }

@@ -1,9 +1,8 @@
 //! Terminal geometry, width-safe text, and path compaction.
 //!
-//! The Cargo-style output contract is width-sensitive: a status line that
-//! wraps at the terminal edge loses the 12-column alignment channel for every
-//! following line. Helpers in this module are the single place that measures
-//! terminal cells and shortens paths before text reaches a status row.
+//! Helpers in this module are the single place that measures terminal cells,
+//! strips/truncates ANSI sequences, and shortens paths before text reaches a
+//! column-12 CLI record or live deck row (ADR-0068).
 
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
@@ -73,18 +72,6 @@ pub fn terminal_height() -> usize {
     }
 
     24
-}
-
-/// Erase `count` lines immediately above the cursor on a TTY (`\r\x1b[{count}A\x1b[J`).
-pub fn erase_previous_lines_if_tty(count: usize) {
-    if count == 0 || !is_stderr_tty() {
-        return;
-    }
-    use std::io::Write;
-    let mut stderr = std::io::stderr().lock();
-    let seq = format!("\r\x1b[{count}A\x1b[J");
-    let _ = stderr.write_all(seq.as_bytes());
-    let _ = stderr.flush();
 }
 
 /// Remove ANSI escapes and C0 control characters other than newline and tab.

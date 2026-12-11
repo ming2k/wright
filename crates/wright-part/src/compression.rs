@@ -69,7 +69,7 @@ impl<R: Read> Read for HashingReader<R> {
 }
 
 /// SHA-256 of a sealed archive's bytes — the same value install records as a
-/// part's `part_hash`. Used by `wright doctor --repair` to restore that column from
+/// part's `part_hash`. Used by `wright db repair` to restore that column from
 /// the inventory without re-extracting the archive.
 pub fn archive_sha256(path: &Path) -> Result<String> {
     let file = std::fs::File::open(path)

@@ -52,7 +52,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use tracing::info;
-use wright_model::pipeline::{CausalOrigin, ResolutionGroup};
+use wright_model::pipeline::{CausalOrigin, DepKind, ResolutionGroup};
 use wright_model::version;
 use wright_plan::manifest::PlanManifest;
 use wright_registry::database::{InstalledDb, ReadOnlyDb};
@@ -151,7 +151,7 @@ impl DepDomain {
     }
 }
 
-/// Options for dependency/dependent resolution via `wright resolve`.
+/// Options for dependency/dependent resolution (`wright info --deps`/`--rdeps`).
 #[derive(Debug, Clone, Default)]
 pub struct ResolveOptions {
     pub deps: DepDomain,
@@ -337,6 +337,7 @@ pub async fn resolve_build_set(
     let mut rebuild_reasons = HashMap::new();
     let mut rebuild_triggers = HashMap::new();
     let mut parent_map: HashMap<String, String> = HashMap::new();
+    let mut parent_kinds: HashMap<String, DepKind> = HashMap::new();
     let mut children_map: HashMap<String, Vec<String>> = HashMap::new();
     let mut groups: HashMap<String, ResolutionGroup> = HashMap::new();
     let mut causal_origins: HashMap<String, CausalOrigin> = HashMap::new();
@@ -389,6 +390,7 @@ pub async fn resolve_build_set(
                 &mut rebuild_reasons,
                 &mut rebuild_triggers,
                 &mut parent_map,
+                &mut parent_kinds,
                 &mut children_map,
             )
             .await?;
@@ -406,12 +408,26 @@ pub async fn resolve_build_set(
             for (name, reason) in &rebuild_reasons {
                 if *reason == RebuildReason::Transitive && !groups.contains_key(name) {
                     groups.insert(name.clone(), ResolutionGroup::Dependencies);
-                    let chain = parent_map
+                    let direct_parent = parent_map
                         .get(name)
                         .or_else(|| rebuild_triggers.get(name))
-                        .map(|parent| build_parent_chain(parent, &parent_map, &target_root_set))
+                        .cloned()
                         .unwrap_or_default();
-                    causal_origins.insert(name.clone(), CausalOrigin::DependencyChain(chain));
+                    let chain = if direct_parent.is_empty() {
+                        Vec::new()
+                    } else {
+                        build_parent_chain(&direct_parent, &parent_map, &target_root_set)
+                    };
+                    let root_target = chain.first().cloned();
+                    let kind = parent_kinds.get(name).copied().unwrap_or(DepKind::Link);
+                    causal_origins.insert(
+                        name.clone(),
+                        CausalOrigin::Dependency {
+                            kind,
+                            direct_parent,
+                            target: root_target,
+                        },
+                    );
                 }
             }
         }
@@ -498,7 +514,10 @@ pub async fn resolve_build_set(
                     let origin = if trigger_inlined || !matches!(v, RebuildReason::LinkDependency) {
                         CausalOrigin::InlinedInto(direct)
                     } else {
-                        CausalOrigin::LinksChain(chain)
+                        CausalOrigin::Links {
+                            direct_upstream: direct,
+                            trigger: chain.first().cloned(),
+                        }
                     };
                     causal_origins.insert(k, origin);
                 }

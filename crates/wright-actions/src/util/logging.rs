@@ -52,13 +52,13 @@ pub fn color_enabled() -> bool {
 
 static CLI_VERBOSE: AtomicU8 = AtomicU8::new(0);
 
-/// Record the CLI verbosity for output-layout decisions (`-v` enables
-/// hanging-indent wrapping of long action bodies).
+/// Record the CLI verbosity for output-layout decisions (`-v` yields the live
+/// deck and enables hanging-indent wrapping of long action bodies).
 pub fn set_verbose(level: u8) {
     CLI_VERBOSE.store(level, Ordering::Relaxed);
 }
 
-fn cli_verbose() -> u8 {
+pub(crate) fn cli_verbose() -> u8 {
     CLI_VERBOSE.load(Ordering::Relaxed)
 }
 
@@ -66,6 +66,7 @@ pub(crate) const ANSI_RESET: &str = "\x1b[0m";
 pub(crate) const ANSI_BOLD: &str = "\x1b[1m";
 pub(crate) const ANSI_DIM: &str = "\x1b[2m";
 pub(crate) const ANSI_DIM_GREEN: &str = "\x1b[2;32m";
+pub(crate) const ANSI_DIM_CYAN: &str = "\x1b[2;36m";
 pub(crate) const ANSI_BOLD_CYAN: &str = "\x1b[1;36m";
 pub(crate) const ANSI_BOLD_GREEN: &str = "\x1b[1;32m";
 pub(crate) const ANSI_BOLD_YELLOW: &str = "\x1b[1;33m";
@@ -89,7 +90,7 @@ pub(crate) fn style_with(text: &str, code: &str, color: bool) -> String {
 /// Paint `text` after padding it to `width` visible cells.
 ///
 /// Padding must happen before styling: ANSI escapes are not visible, so
-/// `format!("{text:<width$}", style(text, code))` counts the escape bytes and
+/// `format!("{:<width$}", style(text, code))` counts the escape bytes and
 /// adds no spaces, merging the value into its key column.
 pub(crate) fn style_padded(text: &str, width: usize, code: &str) -> String {
     style_padded_with(text, width, code, color_enabled())
@@ -100,36 +101,56 @@ pub(crate) fn style_padded_with(text: &str, width: usize, code: &str, color: boo
     style_with(&format!("{text:<width$}"), code, color)
 }
 
-/// Status-word colour category. Preparation/network/verification/removal is
-/// bold cyan; build progression and success is bold green; terminal failures
-/// are bold red.
+/// Width of the left-aligned lowercase verb column (10 chars + 2 spaces = col 12 spine, ADR-0068).
+pub const VERB_WIDTH: usize = 10;
+
+/// Column at which every primary body and attached key-value begins (ADR-0068).
+pub const SPINE_COLUMN: usize = VERB_WIDTH + 2;
+
+/// Indentation aligning continuation lines under the column-12 spine.
+pub fn continuation_indent() -> String {
+    " ".repeat(SPINE_COLUMN)
+}
+
+/// Normalize a caller verb to the compact lowercase column-12 vocabulary (ADR-0068).
+pub(crate) fn normalize_verb(verb: &str) -> String {
+    match verb.trim().to_ascii_lowercase().as_str() {
+        "finished" => "done".to_string(),
+        "fetching" | "downloading" | "downloaded" => "fetch".to_string(),
+        "verifying" => "verify".to_string(),
+        "extracting" => "extract".to_string(),
+        "preparing" | "configuring" | "compiling" | "building" | "patching" => "build".to_string(),
+        "staging" => "staging".to_string(),
+        "sealing" | "packaging" => "seal".to_string(),
+        "deploying" | "installing" => "deploy".to_string(),
+        "installed" => "deployed".to_string(),
+        "removing" => "remove".to_string(),
+        "cleaning" => "clean".to_string(),
+        "purging" => "purge".to_string(),
+        "checking" => "check".to_string(),
+        "linting" => "lint".to_string(),
+        "providing" => "provide".to_string(),
+        "reindexing" => "reindex".to_string(),
+        "restoring" => "restore".to_string(),
+        "backing up" => "snapshot".to_string(),
+        other => other.to_string(),
+    }
+}
+
+/// Status-word colour category (ADR-0068).
 pub(crate) fn verb_style_code(verb: &str) -> &'static str {
-    match verb {
-        "Fetching" | "Downloading" | "Downloaded" | "Verifying" | "Extracting" | "Patching"
-        | "Updating" | "Removing" | "Cleaning" | "Purging" | "Checking" | "Linting"
-        | "Submodules" => ANSI_BOLD_CYAN,
-        "Failed" | "Aborted" => ANSI_BOLD_RED,
+    match verb.to_ascii_lowercase().as_str() {
+        "fetch" | "verify" | "extract" | "check" | "lint" | "remove" | "clean" | "purge"
+        | "submodules" | "updating" | "reindex" | "restore" | "snapshot" => ANSI_BOLD_CYAN,
+        "failed" | "error" | "aborted" => ANSI_BOLD_RED,
+        "warning" => ANSI_BOLD_YELLOW,
+        "deployed" => ANSI_DIM_GREEN,
+        "inhibited" | "dry-run" | "progress" => ANSI_DIM,
         _ => ANSI_BOLD_GREEN,
     }
 }
 
-/// Width of the right-aligned verb column. Matches Cargo (12).
-pub const VERB_WIDTH: usize = 12;
-
-/// Indentation for continuation lines under a verb header's message column:
-/// the right-aligned verb column plus its separating space. Multi-line
-/// reports (`Resolving dependencies`, `Summary`, `Timing`) prefix their rows
-/// with it so the body aligns with the header message regardless of verb length.
-pub fn continuation_indent() -> String {
-    " ".repeat(VERB_WIDTH + 1)
-}
-
-/// Render a Cargo-style action line: `{verb:>12} {msg}`.
-///
-/// The status word is the only coloured element. The body is compacted
-/// (local paths become `~/…` or cwd-relative), kept on one terminal line,
-/// and continuation lines are hanging-indented by 13 spaces. In verbose mode
-/// an over-long body wraps at word boundaries instead of being truncated.
+/// Render a column-12 left-aligned record line: `{verb:<10}  {msg}` (ADR-0068).
 pub fn format_action(verb: &str, msg: &str) -> String {
     let width = if term::is_stderr_tty() {
         term::safe_terminal_width()
@@ -141,6 +162,7 @@ pub fn format_action(verb: &str, msg: &str) -> String {
 
 /// Testable form of [`format_action`] with an explicit terminal width.
 pub fn format_action_with_width(verb: &str, msg: &str, width: usize) -> String {
+    let verb = normalize_verb(verb);
     let body =
         term::compact_paths_in_text(&term::sanitize_terminal_text(msg)).replace('\t', "    ");
     let mut lines: Vec<String> = body.lines().map(str::to_string).collect();
@@ -149,17 +171,17 @@ pub fn format_action_with_width(verb: &str, msg: &str, width: usize) -> String {
     }
 
     if cli_verbose() > 0 && width != usize::MAX && lines.len() == 1 {
-        let available = width.saturating_sub(VERB_WIDTH + 1);
+        let available = width.saturating_sub(SPINE_COLUMN);
         if available > 0 && term::visible_width(&lines[0]) > available {
-            lines = wrap_words(&lines[0], available, width.saturating_sub(VERB_WIDTH + 1));
+            lines = wrap_words(&lines[0], available, available);
         }
     }
 
-    let mut rendered = render_action_line(verb, &lines[0], width);
+    let mut rendered = render_action_line(&verb, &lines[0], width, color_enabled());
     for line in lines.iter().skip(1) {
         let indent = continuation_indent();
         let trimmed = line.trim_start();
-        let already_indented = line.len().saturating_sub(trimmed.len()) > VERB_WIDTH;
+        let already_indented = line.len().saturating_sub(trimmed.len()) >= SPINE_COLUMN;
         let plain = if already_indented {
             line.trim_end().to_string()
         } else {
@@ -171,21 +193,29 @@ pub fn format_action_with_width(verb: &str, msg: &str, width: usize) -> String {
     rendered
 }
 
-fn render_action_line(verb: &str, body: &str, width: usize) -> String {
-    let padded = format!("{:>width$}", verb, width = VERB_WIDTH);
-    let plain = if body.is_empty() {
-        padded.clone()
+/// Render one primary record line `{verb:<10}  {body}` with an explicit colour flag.
+pub(crate) fn format_record_with(verb: &str, body: &str, color: bool) -> String {
+    let padded = format!("{verb:<width$}", width = VERB_WIDTH);
+    if body.is_empty() {
+        style_with(verb, verb_style_code(verb), color)
     } else {
-        format!("{padded} {body}")
+        format!("{}  {body}", style_with(&padded, verb_style_code(verb), color))
+    }
+}
+
+fn render_action_line(verb: &str, body: &str, width: usize, color: bool) -> String {
+    let padded = format!("{verb:<width$}", width = VERB_WIDTH);
+    let plain = if body.is_empty() {
+        verb.to_string()
+    } else {
+        format!("{padded}  {body}")
     };
     let plain = truncate_plain(&plain, width);
 
-    if plain.starts_with(&padded) {
-        format!(
-            "{}{}",
-            style(&padded, verb_style_code(verb)),
-            &plain[padded.len()..]
-        )
+    if let Some(rest) = plain.strip_prefix(&padded) {
+        format!("{}{rest}", style_with(&padded, verb_style_code(verb), color))
+    } else if let Some(rest) = plain.strip_prefix(verb) {
+        format!("{}{rest}", style_with(verb, verb_style_code(verb), color))
     } else {
         plain
     }
@@ -228,34 +258,28 @@ pub(crate) fn wrap_words(text: &str, first_width: usize, continuation_width: usi
     lines
 }
 
-/// `warning: <msg>` with the prefix in bold yellow.
+/// `warning     <msg>` with the verb in bold yellow aligned to column 12.
 pub fn format_warn(msg: &str) -> String {
-    fit_terminal_line(format!(
-        "{} {}",
-        style("warning:", ANSI_BOLD_YELLOW),
-        term::sanitize_single_line(msg)
+    fit_terminal_line(format_record_with(
+        "warning",
+        &term::sanitize_single_line(msg),
+        color_enabled(),
     ))
 }
 
-/// `error: <msg>` with the prefix in bold red.
+/// `error       <msg>` with the verb in bold red aligned to column 12.
 pub fn format_error(msg: &str) -> String {
     fit_terminal_line(format_error_raw(msg))
 }
 
-/// Untruncated `error: <msg>` used while assembling a diagnostic block. The
-/// block is truncated only after its full form has been captured for the file
-/// log.
+/// Untruncated `error       <msg>` used while assembling a diagnostic block.
 pub(crate) fn format_error_raw(msg: &str) -> String {
     format_error_raw_with(msg, color_enabled())
 }
 
 /// [`format_error_raw`] with an explicit colour decision.
 pub(crate) fn format_error_raw_with(msg: &str, color: bool) -> String {
-    format!(
-        "{} {}",
-        style_with("error:", ANSI_BOLD_RED, color),
-        term::sanitize_single_line(msg)
-    )
+    format_record_with("error", &term::sanitize_single_line(msg), color)
 }
 
 fn fit_terminal_line(line: String) -> String {
@@ -267,329 +291,9 @@ fn fit_terminal_line(line: String) -> String {
 }
 
 /// Today's rolling-daily file path for the wright log.
-/// `tracing_appender::rolling::daily(dir, "wright.log")` writes to
-/// `dir/wright.log.YYYY-MM-DD`.
 pub fn today_log_path(logs_dir: &std::path::Path) -> std::path::PathBuf {
     let today = chrono::Local::now().format("%Y-%m-%d");
     logs_dir.join(format!("wright.log.{}", today))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::error::{Diagnostic, WrightError};
-    use crate::util::diagnostic::{
-        flatten_error_causes, format_batch_failure_report, format_failure_report,
-    };
-
-    #[test]
-    fn padded_labels_pad_before_styling() {
-        assert_eq!(
-            term::strip_ansi(&style_padded("plans", 12, ANSI_DIM)),
-            "plans       "
-        );
-        assert_eq!(
-            term::visible_width(&style_padded("elapsed", 12, ANSI_DIM)),
-            12
-        );
-    }
-
-    // Stand-ins for database-style foreign errors whose Display nests the
-    // source's text: "error returned from database: (code: 8) …".
-    #[derive(Debug, thiserror::Error)]
-    enum DbError {
-        #[error("error returned from database: {0}")]
-        Returned(#[source] DbFailure),
-    }
-
-    #[derive(Debug, thiserror::Error)]
-    #[error("(code: 8) attempt to write a readonly database")]
-    struct DbFailure;
-
-    // Mirror of `WrightError::context` / `StateError::SqliteError` shapes.
-    #[derive(Debug, thiserror::Error)]
-    enum TestError {
-        #[error("{msg}: {source}")]
-        Context {
-            msg: String,
-            #[source]
-            source: Box<dyn std::error::Error + Send + Sync>,
-        },
-        #[error("SQLite error: {0}")]
-        Sqlite(#[from] DbError),
-    }
-
-    fn context(
-        msg: &str,
-        source: impl Into<Box<dyn std::error::Error + Send + Sync>>,
-    ) -> TestError {
-        TestError::Context {
-            msg: msg.to_string(),
-            source: source.into(),
-        }
-    }
-
-    #[test]
-    fn failure_report_layers_structured_chain_without_numbers() {
-        // The readonly-database scenario: a `": "`-carrying database error message
-        // must survive as whole entries, never split into fake causes.
-        let err = context(
-            "failed to begin delivery transaction",
-            TestError::Sqlite(DbError::Returned(DbFailure)),
-        );
-        let path = std::path::PathBuf::from("/log");
-        let lines = format_failure_report(&err, &path);
-        let plain: Vec<String> = lines.iter().map(|l| term::strip_ansi(l)).collect();
-        assert_eq!(plain.len(), 4, "lines: {plain:?}");
-        assert!(
-            plain[0].contains("error:")
-                && plain[0].contains("failed to begin delivery transaction"),
-            "headline: {}",
-            plain[0]
-        );
-        assert!(!plain[0].contains("SQLite"), "headline: {}", plain[0]);
-        assert_eq!(plain[1], "  error returned from database");
-        assert_eq!(plain[2], "  (code: 8) attempt to write a readonly database");
-        assert!(
-            plain[3].starts_with("  help      see "),
-            "help: {}",
-            plain[3]
-        );
-        for line in &plain {
-            assert!(
-                !line.trim_start().starts_with("0:") && !line.trim_start().starts_with("1:"),
-                "cause entries are never numbered: {line}"
-            );
-        }
-    }
-
-    #[test]
-    fn failure_report_skips_transparent_wrappers() {
-        // `#[error(transparent)] Model(#[from] ModelError)` adds no text of
-        // its own; the ModelError label is dropped too.
-        let err = WrightError::Model(wright_model::ModelError::ValidationError(
-            "bad version spec".to_string(),
-        ));
-        let path = std::path::PathBuf::from("/log");
-        let lines = format_failure_report(&err, &path);
-        assert_eq!(lines.len(), 2, "lines: {lines:?}");
-        assert!(
-            lines[0].contains("bad version spec"),
-            "headline: {}",
-            lines[0]
-        );
-        assert!(
-            !lines[0].contains("validation error"),
-            "headline: {}",
-            lines[0]
-        );
-    }
-
-    #[test]
-    fn failure_report_never_splits_flattened_nodes() {
-        // A legacy string-flattened error is shown whole: one headline, no
-        // invented causes, mid-string labels untouched.
-        let err = WrightError::ForgeError(
-            "task 'b' failed: forge error: error returned from database: (code: 8) attempt to write a readonly database".to_string(),
-        );
-        let path = std::path::PathBuf::from("/log");
-        let lines = format_failure_report(&err, &path);
-        assert_eq!(lines.len(), 2, "lines: {lines:?}");
-        assert!(
-            lines[0].contains(
-                "task 'b' failed: forge error: error returned from database: (code: 8) attempt to write a readonly database"
-            ),
-            "headline: {}",
-            lines[0]
-        );
-    }
-
-    #[test]
-    fn failure_report_keeps_multiline_cause_alignment() {
-        #[derive(Debug, thiserror::Error)]
-        #[error("TOML parse error at line 3, column 5\n  |\n3 | bad = [\n  |     ^")]
-        struct TomlLike;
-
-        let err = context("failed to parse plan file", TomlLike);
-        let path = std::path::PathBuf::from("/log");
-        let lines = format_failure_report(&err, &path);
-        let plain: Vec<String> = lines.iter().map(|l| term::strip_ansi(l)).collect();
-        let expected: Vec<String> = [
-            "error: failed to parse plan file",
-            "  TOML parse error at line 3, column 5",
-            "    |",
-            "  3 | bad = [",
-            "    |     ^",
-            "  help      see /log for the full trace.",
-        ]
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
-        assert!(
-            plain[0].contains("error:") && plain[0].contains("failed to parse plan file"),
-            "headline: {}",
-            plain[0]
-        );
-        assert_eq!(&plain[1..], &expected[1..]);
-    }
-
-    #[test]
-    fn flatten_error_causes_rejoins_chain_nodes() {
-        let flat = WrightError::ForgeError(
-            "stage 'compile' failed with exit code 1 (see log: /tmp/compile.log)".to_string(),
-        );
-        assert_eq!(
-            flatten_error_causes(&flat),
-            "stage 'compile' failed with exit code 1 (see log: /tmp/compile.log)"
-        );
-
-        let layered = context(
-            "failed to begin delivery transaction",
-            TestError::Sqlite(DbError::Returned(DbFailure)),
-        );
-        assert_eq!(
-            flatten_error_causes(&layered),
-            "failed to begin delivery transaction: error returned from database: \
-             (code: 8) attempt to write a readonly database"
-        );
-    }
-
-    #[test]
-    fn batch_failure_report_nests_each_tasks_causes() {
-        use crate::error::{BatchFailures, TaskFailure};
-        let batch = BatchFailures {
-            batch_num: 1,
-            total_batches: 2,
-            failures: vec![
-                TaskFailure::failed(
-                    "igc",
-                    WrightError::diagnostic(
-                        Diagnostic::new("failed to build package `igc` in phase `compile`")
-                            .note("stage 'compile' failed with exit code 1")
-                            .log("/tmp/compile.log"),
-                    ),
-                ),
-                TaskFailure::panicked("neenee", WrightError::ForgeError("task panicked".into())),
-            ],
-        };
-        let path = std::path::PathBuf::from("/log");
-        let lines = format_batch_failure_report(&batch, &path);
-        let plain: Vec<String> = lines.iter().map(|l| term::strip_ansi(l)).collect();
-        assert!(plain[0].contains("2 tasks failed in batch 1/2"));
-        assert!(plain.iter().any(|line| line == "  task 'igc' failed"));
-        assert!(
-            plain
-                .iter()
-                .any(|line| line.contains("failed to build package `igc`")),
-            "lines: {plain:?}"
-        );
-        assert!(
-            plain
-                .iter()
-                .any(|line| line.contains("stage 'compile' failed with exit code 1")),
-            "lines: {plain:?}"
-        );
-        assert!(plain.iter().any(|line| line == "  task 'neenee' panicked"));
-        assert!(plain.iter().any(|line| line.contains("task panicked")));
-        assert!(
-            plain
-                .iter()
-                .any(|line| line.starts_with("  help      see "))
-        );
-    }
-
-    #[test]
-    fn action_line_has_twelve_column_verb_and_hanging_indent() {
-        let line = format_action_with_width("Compiling", "zlib v1.3.1", 80);
-        assert!(line.starts_with("   Compiling zlib v1.3.1"), "line: {line}");
-
-        let multiline = format_action_with_width("Verifying", "one\n  two\nthree", 80);
-        let lines: Vec<&str> = multiline.lines().collect();
-        assert_eq!(lines.len(), 3, "lines: {lines:?}");
-        assert!(
-            lines[0].starts_with("   Verifying one"),
-            "line: {}",
-            lines[0]
-        );
-        assert_eq!(lines[1], "             two");
-        assert_eq!(lines[2], "             three");
-    }
-
-    #[test]
-    fn action_line_truncates_at_terminal_width() {
-        let line = format_action_with_width(
-            "Packaging",
-            "zlib v1.3.1 -> zlib-1.3.1-1-x86_64.pkg.tar.zst",
-            40,
-        );
-        assert!(term::visible_width(&line) <= 40, "line: {line}");
-        assert!(line.ends_with("..."), "line: {line}");
-    }
-
-    #[test]
-    fn status_word_categories_use_basic_ansi_colours() {
-        assert_eq!(verb_style_code("Fetching"), ANSI_BOLD_CYAN);
-        assert_eq!(verb_style_code("Compiling"), ANSI_BOLD_GREEN);
-        assert_eq!(verb_style_code("Finished"), ANSI_BOLD_GREEN);
-        assert_eq!(verb_style_code("Failed"), ANSI_BOLD_RED);
-    }
-
-    #[test]
-    fn integrity_failure_uses_location_and_help_panel() {
-        let err = WrightError::diagnostic(
-            Diagnostic::new("failed to verify integrity of `openssl-3.3.2.tar.gz`")
-                .location("/var/cache/pkg/sources/openssl-3.3.2.tar.gz")
-                .note("expected: e3b0")
-                .note("  actual: 8f43")
-                .help("try running `wright clean --sources` to re-fetch corrupted archives"),
-        );
-        let path = std::path::PathBuf::from("/log");
-        let lines = format_failure_report(&err, &path);
-        let plain: Vec<String> = lines.iter().map(|l| term::strip_ansi(l)).collect();
-        assert_eq!(
-            plain[0],
-            "error: failed to verify integrity of `openssl-3.3.2.tar.gz`"
-        );
-        assert_eq!(
-            plain[1],
-            "  location  /var/cache/pkg/sources/openssl-3.3.2.tar.gz"
-        );
-        assert_eq!(plain[2], "  expected  e3b0");
-        assert_eq!(plain[3], "  actual    8f43");
-        assert!(
-            plain[4].contains("wright clean --sources"),
-            "help: {}",
-            plain[4]
-        );
-    }
-
-    #[test]
-    fn build_failure_reads_the_stage_log_tail() {
-        let dir = tempfile::tempdir().unwrap();
-        let log = dir.path().join("compile.log");
-        std::fs::write(
-            &log,
-            "=== Stage: compile ===\n--- stdout ---\n[ 45%] Building CXX object\n\
-             /build/src/Compression.cpp:24:10: fatal error: zlib.h: No such file\n\
-             compilation terminated.\n",
-        )
-        .unwrap();
-        let err = WrightError::diagnostic(
-            Diagnostic::new("failed to build package `badcompile` in phase `compile`")
-                .note("stage 'compile' failed with exit code 1")
-                .log(&log)
-                .help("rerun with `-v` to inspect the full build interactively"),
-        );
-        let lines = format_failure_report(&err, &std::path::PathBuf::from("/log"));
-        let plain: Vec<String> = lines.iter().map(|l| term::strip_ansi(l)).collect();
-        let joined = plain.join("\n");
-        assert!(
-            joined.contains("    [ 45%] Building CXX object"),
-            "{joined}"
-        );
-        assert!(joined.contains("fatal error: zlib.h"), "{joined}");
-        assert!(joined.contains("  log       "), "{joined}");
-    }
 }
 
 // ─── Trace ID Management ───────────────────────────────────────────────────
@@ -602,9 +306,7 @@ pub fn init_trace_id() -> String {
 
 static SUPPRESS_CLI: AtomicBool = AtomicBool::new(false);
 
-/// Number of WARN events shown on the CLI during this command run. Used to
-/// qualify the terminal `Finished` line so a warning mid-run doesn't leave
-/// the user guessing whether it mattered.
+/// Number of WARN events shown on the CLI during this command run.
 static CLI_WARN_COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// Warnings displayed so far in this command run.
@@ -612,24 +314,16 @@ pub fn cli_warn_count() -> usize {
     CLI_WARN_COUNT.load(Ordering::Relaxed)
 }
 
-/// Silence ALL CLI-layer output. Use this on the terminal-failure path
-/// after `progress::clear()` so in-flight cleanup-path tracing events can't
-/// race with the multi-line failure block we're about to print.
-///
-/// File-layer logging is unaffected.
+/// Silence ALL CLI-layer output on the terminal-failure path.
 pub fn suppress_cli_output() {
     SUPPRESS_CLI.store(true, Ordering::Relaxed);
 }
 
-/// Tracing layer that renders events as Cargo-style action lines.
+/// Tracing layer that renders events on the column-12 left-aligned spine (ADR-0068).
 ///
 /// Convention: an INFO event emits CLI output iff it carries a `verb` field.
-/// Events without `verb` go to the file log only — this forces deliberate
-/// opt-in for anything user-facing.
-///
-/// WARN events always emit. ERROR events without a `verb` emit only when
-/// `finding = true` (the immediate per-task notice); fatal errors return
-/// through `util::diagnostic::report_fatal_error`.
+/// While a `LiveDeck` is active in non-verbose mode, INFO stage-initiation verbs
+/// are absorbed by the deck so they do not spam scrolling history.
 pub struct CliOutputLayer;
 
 impl Default for CliOutputLayer {
@@ -661,24 +355,16 @@ where
         event.record(&mut v);
 
         let msg = v.msg.unwrap_or_default();
-        // For ERROR/WARN levels, fold the `error = %e` field into the body
-        // so users actually see the cause; otherwise it disappears into
-        // the structured log file.
         let body = match (msg.as_str(), v.error.as_deref()) {
             ("", Some(err)) => err.to_string(),
             (m, Some(err)) if !m.is_empty() && m != err => format!("{}: {}", m, err),
             (m, _) => m.to_string(),
         };
-        // When `verb` is present it always wins — `format_action` already
-        // colors `Failed`/`Aborted` red, so an ERROR-level event with a
-        // verb renders as a Cargo-style action line, not as `error: …`.
-        // When a multi-line `Executing` viewport is active in non-verbose
-        // mode, stage initiation verbs are rendered inside the viewport
-        // rather than as scrolling 12-column lines (ADR-0061).
+
         let line = if let Some(verb) = v.verb.as_deref() {
             if level == tracing::Level::INFO
                 && cli_verbose() == 0
-                && crate::util::progress::is_viewport_active()
+                && crate::util::progress::is_deck_active()
             {
                 None
             } else {
@@ -686,10 +372,14 @@ where
             }
         } else {
             match level {
-                // Only the immediate per-task finding is allowed to use the
-                // one-line ERROR renderer. Fatal errors must return through
-                // `report_fatal_error`; any other ERROR event is file-log only.
-                tracing::Level::ERROR if v.finding => Some(format_error(&body)),
+                tracing::Level::ERROR if v.finding => {
+                    if crate::util::progress::is_deck_active() {
+                        // Deck already settled the inline failure into scrollback.
+                        None
+                    } else {
+                        Some(format_error(&body))
+                    }
+                }
                 tracing::Level::WARN => Some(format_warn(&body)),
                 _ => None,
             }
@@ -747,18 +437,7 @@ fn strip_quotes(s: &str) -> String {
 
 // ─── Progress Layer ────────────────────────────────────────────────────────
 
-/// Tracing layer that feeds open spans into the single aggregate progress
-/// row. Each span carrying a `verb` field registers a live label (`target`)
-/// with [`crate::util::progress`]; the label disappears on span close.
-///
-/// The row itself is never multi-line: concurrent spans are summarized as
-/// `pkg(stage), pkg(stage)` on one terminal line, with the bar and counts.
-///
-/// Span field conventions:
-///   - `verb`         (required for display): action verb (e.g. `Compiling`)
-///   - `target`       (optional): what the work is on
-///   - `bytes_done`   (optional): downloaded/processed bytes
-///   - `bytes_total`  (optional): total bytes
+/// Tracing layer that feeds open spans carrying `verb` into [`crate::util::progress`].
 pub struct ProgressLayer {
     spans: Mutex<HashMap<span::Id, u64>>,
 }
@@ -871,7 +550,6 @@ pub fn init_logging(
     let _ = std::fs::create_dir_all(log_dir);
     crate::util::fs::ensure_public_tree(log_dir, None).ok();
 
-    // Pre-create/relax today's log file with world-readable permissions (INV-PERM-01)
     let today_path = today_log_path(log_dir);
     if let Ok(f) = std::fs::OpenOptions::new()
         .create(true)
@@ -882,7 +560,6 @@ pub fn init_logging(
         crate::util::fs::relax_file_permissions(&today_path, crate::util::fs::FILE_PUBLIC_MODE);
     }
 
-    // Also relax any existing daily logs in log_dir if permitted
     if let Ok(entries) = std::fs::read_dir(log_dir) {
         for entry in entries.flatten() {
             let p = entry.path();
@@ -894,8 +571,6 @@ pub fn init_logging(
         }
     }
 
-    // 1. File handler — structured JSON for diagnostics. DEBUG by default,
-    //    overridable via WRIGHT_LOG.
     let file_appender = tracing_appender::rolling::daily(log_dir, "wright.log");
     let (non_blocking, guard) = tracing_appender::non_blocking(file_appender);
 
@@ -911,13 +586,7 @@ pub fn init_logging(
         .flatten_event(true)
         .with_filter(file_filter);
 
-    // 2. CLI scrolling output — Cargo-style verb lines for one-shot events.
-    //    Filtered by -v/-vv/--quiet.
     let cli_layer = CliOutputLayer::new().with_filter(cli_filter.clone());
-
-    // 3. Aggregate progress row — open spans carrying `verb` contribute a
-    //    label to the single bottom line. Same filter (so --quiet hides the
-    //    live display too).
     let progress_layer = ProgressLayer::new().with_filter(cli_filter);
 
     tracing_subscriber::registry()
@@ -927,4 +596,284 @@ pub fn init_logging(
         .init();
 
     guard
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::error::{Diagnostic, WrightError};
+    use crate::util::diagnostic::{
+        flatten_error_causes, format_batch_failure_report, format_failure_report,
+    };
+
+    #[test]
+    fn padded_labels_pad_before_styling() {
+        assert_eq!(
+            term::strip_ansi(&style_padded("help", 10, ANSI_DIM)),
+            "help      "
+        );
+        assert_eq!(
+            term::visible_width(&style_padded("location", 10, ANSI_DIM)),
+            10
+        );
+    }
+
+    #[derive(Debug, thiserror::Error)]
+    enum DbError {
+        #[error("error returned from database: {0}")]
+        Returned(#[source] DbFailure),
+    }
+
+    #[derive(Debug, thiserror::Error)]
+    #[error("(code: 8) attempt to write a readonly database")]
+    struct DbFailure;
+
+    #[derive(Debug, thiserror::Error)]
+    enum TestError {
+        #[error("{msg}: {source}")]
+        Context {
+            msg: String,
+            #[source]
+            source: Box<dyn std::error::Error + Send + Sync>,
+        },
+        #[error("SQLite error: {0}")]
+        Sqlite(#[from] DbError),
+    }
+
+    fn context(
+        msg: &str,
+        source: impl Into<Box<dyn std::error::Error + Send + Sync>>,
+    ) -> TestError {
+        TestError::Context {
+            msg: msg.to_string(),
+            source: source.into(),
+        }
+    }
+
+    #[test]
+    fn failure_report_layers_structured_chain_without_numbers() {
+        let err = context(
+            "failed to begin delivery transaction",
+            TestError::Sqlite(DbError::Returned(DbFailure)),
+        );
+        let path = std::path::PathBuf::from("/log");
+        let lines = format_failure_report(&err, &path);
+        let plain: Vec<String> = lines.iter().map(|l| term::strip_ansi(l)).collect();
+        assert_eq!(plain.len(), 4, "lines: {plain:?}");
+        assert_eq!(plain[0], "error       failed to begin delivery transaction");
+        assert_eq!(plain[1], "  error returned from database");
+        assert_eq!(plain[2], "  (code: 8) attempt to write a readonly database");
+        assert!(
+            plain[3].starts_with("  help      see "),
+            "help: {}",
+            plain[3]
+        );
+    }
+
+    #[test]
+    fn failure_report_skips_transparent_wrappers() {
+        let err = WrightError::Model(wright_model::ModelError::ValidationError(
+            "bad version spec".to_string(),
+        ));
+        let path = std::path::PathBuf::from("/log");
+        let lines = format_failure_report(&err, &path);
+        assert_eq!(lines.len(), 2, "lines: {lines:?}");
+        assert!(lines[0].contains("bad version spec"));
+        assert!(!lines[0].contains("validation error"));
+    }
+
+    #[test]
+    fn failure_report_never_splits_flattened_nodes() {
+        let err = WrightError::ForgeError(
+            "task 'b' failed: forge error: error returned from database: (code: 8) attempt to write a readonly database".to_string(),
+        );
+        let path = std::path::PathBuf::from("/log");
+        let lines = format_failure_report(&err, &path);
+        assert_eq!(lines.len(), 2, "lines: {lines:?}");
+        let plain = term::strip_ansi(&lines[0]);
+        assert!(
+            plain.starts_with("error       task 'b' failed: forge error: error returned from database:"),
+            "headline: {plain}"
+        );
+    }
+
+    #[test]
+    fn failure_report_keeps_multiline_cause_alignment() {
+        #[derive(Debug, thiserror::Error)]
+        #[error("TOML parse error at line 3, column 5\n  |\n3 | bad = [\n  |     ^")]
+        struct TomlLike;
+
+        let err = context("failed to parse plan file", TomlLike);
+        let path = std::path::PathBuf::from("/log");
+        let lines = format_failure_report(&err, &path);
+        let plain: Vec<String> = lines.iter().map(|l| term::strip_ansi(l)).collect();
+        let expected: Vec<String> = [
+            "error       failed to parse plan file",
+            "  TOML parse error at line 3, column 5",
+            "    |",
+            "  3 | bad = [",
+            "    |     ^",
+            "  help      see /log for the full trace.",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        assert_eq!(plain, expected);
+    }
+
+    #[test]
+    fn flatten_error_causes_rejoins_chain_nodes() {
+        let flat = WrightError::ForgeError(
+            "stage 'compile' failed with exit code 1 (see log: /tmp/compile.log)".to_string(),
+        );
+        assert_eq!(
+            flatten_error_causes(&flat),
+            "stage 'compile' failed with exit code 1 (see log: /tmp/compile.log)"
+        );
+
+        let layered = context(
+            "failed to begin delivery transaction",
+            TestError::Sqlite(DbError::Returned(DbFailure)),
+        );
+        assert_eq!(
+            flatten_error_causes(&layered),
+            "failed to begin delivery transaction: error returned from database: \
+             (code: 8) attempt to write a readonly database"
+        );
+    }
+
+    #[test]
+    fn batch_failure_report_nests_each_tasks_causes() {
+        use crate::error::{BatchFailures, TaskFailure};
+        let batch = BatchFailures {
+            batch_num: 1,
+            total_batches: 2,
+            failures: vec![
+                TaskFailure::failed(
+                    "igc",
+                    WrightError::diagnostic(
+                        Diagnostic::new("failed to build package `igc` in phase `compile`")
+                            .note("stage 'compile' failed with exit code 1")
+                            .log("/tmp/compile.log"),
+                    ),
+                ),
+                TaskFailure::panicked("neenee", WrightError::ForgeError("task panicked".into())),
+            ],
+        };
+        let path = std::path::PathBuf::from("/log");
+        let lines = format_batch_failure_report(&batch, &path);
+        let plain: Vec<String> = lines.iter().map(|l| term::strip_ansi(l)).collect();
+        assert!(plain[0].contains("2 tasks failed in batch 1/2"));
+        assert!(plain.iter().any(|line| line == "  task 'igc' failed"));
+        assert!(
+            plain
+                .iter()
+                .any(|line| line.contains("failed to build package `igc`")),
+            "lines: {plain:?}"
+        );
+        assert!(
+            plain
+                .iter()
+                .any(|line| line.contains("stage 'compile' failed with exit code 1")),
+            "lines: {plain:?}"
+        );
+        assert!(plain.iter().any(|line| line == "  task 'neenee' panicked"));
+        assert!(plain.iter().any(|line| line.contains("task panicked")));
+        assert!(
+            plain
+                .iter()
+                .any(|line| line.starts_with("  help      see "))
+        );
+    }
+
+    #[test]
+    fn action_line_uses_left_aligned_column_twelve_spine() {
+        let line = format_action_with_width("Compiling", "zlib v1.3.1", 80);
+        assert_eq!(term::strip_ansi(&line), "build       zlib v1.3.1");
+
+        let multiline = format_action_with_width("Verifying", "one\n  two\nthree", 80);
+        let lines: Vec<String> = multiline.lines().map(term::strip_ansi).collect();
+        assert_eq!(lines.len(), 3, "lines: {lines:?}");
+        assert_eq!(lines[0], "verify      one");
+        assert_eq!(lines[1], "            two");
+        assert_eq!(lines[2], "            three");
+    }
+
+    #[test]
+    fn action_line_truncates_at_terminal_width() {
+        let line = format_action_with_width(
+            "Packaging",
+            "zlib v1.3.1 -> zlib-1.3.1-1-x86_64.pkg.tar.zst",
+            40,
+        );
+        assert!(term::visible_width(&line) <= 40, "line: {line}");
+        assert!(line.ends_with("..."), "line: {line}");
+    }
+
+    #[test]
+    fn status_word_categories_use_basic_ansi_colours() {
+        assert_eq!(verb_style_code("fetch"), ANSI_BOLD_CYAN);
+        assert_eq!(verb_style_code("build"), ANSI_BOLD_GREEN);
+        assert_eq!(verb_style_code("done"), ANSI_BOLD_GREEN);
+        assert_eq!(verb_style_code("deployed"), ANSI_DIM_GREEN);
+        assert_eq!(verb_style_code("inhibited"), ANSI_DIM);
+        assert_eq!(verb_style_code("failed"), ANSI_BOLD_RED);
+    }
+
+    #[test]
+    fn integrity_failure_uses_column_twelve_spine() {
+        let err = WrightError::diagnostic(
+            Diagnostic::new("failed to verify integrity of `openssl-3.3.2.tar.gz`")
+                .location("/var/cache/pkg/sources/openssl-3.3.2.tar.gz")
+                .note("expected: e3b0")
+                .note("  actual: 8f43")
+                .help("try running `wright clean --sources` to re-fetch corrupted archives"),
+        );
+        let path = std::path::PathBuf::from("/log");
+        let lines = format_failure_report(&err, &path);
+        let plain: Vec<String> = lines.iter().map(|l| term::strip_ansi(l)).collect();
+        assert_eq!(
+            plain[0],
+            "error       failed to verify integrity of `openssl-3.3.2.tar.gz`"
+        );
+        assert_eq!(
+            plain[1],
+            "  location  /var/cache/pkg/sources/openssl-3.3.2.tar.gz"
+        );
+        assert_eq!(plain[2], "  expected  e3b0");
+        assert_eq!(plain[3], "  actual    8f43");
+        assert!(
+            plain[4].contains("wright clean --sources"),
+            "help: {}",
+            plain[4]
+        );
+    }
+
+    #[test]
+    fn build_failure_reads_the_stage_log_tail() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("compile.log");
+        std::fs::write(
+            &log,
+            "=== Stage: compile ===\n--- stdout ---\n[ 45%] Building CXX object\n\
+             /build/src/Compression.cpp:24:10: fatal error: zlib.h: No such file\n\
+             compilation terminated.\n",
+        )
+        .unwrap();
+        let err = WrightError::diagnostic(
+            Diagnostic::new("failed to build package `badcompile` in phase `compile`")
+                .note("stage 'compile' failed with exit code 1")
+                .log(&log)
+                .help("rerun with `-v` to inspect the full build interactively"),
+        );
+        let lines = format_failure_report(&err, &std::path::PathBuf::from("/log"));
+        let plain: Vec<String> = lines.iter().map(|l| term::strip_ansi(l)).collect();
+        let joined = plain.join("\n");
+        assert!(
+            joined.contains("  [ 45%] Building CXX object"),
+            "{joined}"
+        );
+        assert!(joined.contains("fatal error: zlib.h"), "{joined}");
+        assert!(joined.contains("  log       "), "{joined}");
+    }
 }

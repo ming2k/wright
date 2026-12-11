@@ -1,30 +1,18 @@
-pub mod audit;
 pub mod build;
-mod cache_purge;
-pub mod check;
 pub mod clean;
-pub mod dbadmin;
+pub mod db;
 pub mod doctor;
-pub mod drive;
-pub mod files;
-pub mod health;
-pub mod history;
 pub mod image;
+pub mod info;
 pub mod install;
 pub mod launch;
 pub mod lint;
 pub mod list;
-pub mod merge;
-pub mod owner;
-pub mod package;
-pub mod plan;
-pub mod provide;
 pub mod remove;
-pub mod resolve;
-pub mod storage;
 pub mod upgrade;
 
-mod plan_drift;
+mod cache_purge;
+pub mod drive;
 mod targets;
 
 /// Serialize `value` as pretty JSON to stdout — the shared `--json` output

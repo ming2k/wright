@@ -224,8 +224,9 @@ pub async fn execute_image(request: ImageRequest) -> Result<ImageOutcome> {
         let squash_args = squashfs_args(&root, &rootfs, request.keep_build_state);
         print_command(&request.tools.mksquashfs, &squash_args);
         if request.format == ImageFormat::Squashfs {
-            crate::cli_output!(
-                "[dry-run] would move {} to {}",
+            crate::cli_action!(
+                "dry-run",
+                "move {} -> {}",
                 rootfs.display(),
                 output.display()
             );
@@ -240,16 +241,14 @@ pub async fn execute_image(request: ImageRequest) -> Result<ImageOutcome> {
                 &request.label,
                 boot.as_ref().expect("validated above"),
             )?;
-            crate::cli_output!(
-                "[dry-run] would move {} to {}",
+            crate::cli_action!(
+                "dry-run",
+                "move {} -> {}",
                 iso_output.display(),
                 output.display()
             );
         }
-        crate::cli_output!(
-            "[dry-run] would write image manifest {}",
-            manifest.display()
-        );
+        crate::cli_action!("dry-run", "write image manifest {}", manifest.display());
         return Ok(ImageOutcome {
             output,
             manifest,
@@ -503,7 +502,7 @@ fn print_command(tool: &Path, args: &[OsString]) {
         .map(|arg| arg.to_string_lossy().into_owned())
         .collect::<Vec<_>>()
         .join(" ");
-    crate::cli_output!("[dry-run] {} {}", tool.display(), rendered);
+    crate::cli_action!("dry-run", "{} {}", tool.display(), rendered);
 }
 
 async fn run_tool(tool: &Path, args: &[OsString], label: &str) -> Result<()> {

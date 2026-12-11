@@ -102,6 +102,9 @@ pub async fn execute_build(
     };
 
     if request.dry_run {
+        let plan_dirs = crate::resolve::plan_search_dirs(config);
+        let explicit_targets = crate::resolve::resolve_explicit_plan_names(&plan_dirs, &all_targets)
+            .unwrap_or_default();
         let plan = create_execution_plan(
             config,
             all_targets,
@@ -109,6 +112,7 @@ pub async fn execute_build(
             DepDomain::BUILD | DepDomain::LINK,
         )
         .map_err(|e| WrightError::context("create execution plan", e))?;
+        let foundry = Foundry::new(config.clone());
         if request.no_cache {
             let keep = crate::operations::cache_purge::keep_entries(config, &plan)?;
             let purge = crate::operations::cache_purge::plan(
@@ -118,19 +122,79 @@ pub async fn execute_build(
                 &config.general.parts_dir,
             )?;
             crate::cli_action!(
-                "Dry-run",
-                "would purge {}",
+                "purge",
+                "{}",
                 crate::operations::cache_purge::summary(&purge)
             );
         }
-        crate::cli_output!(
-            "[dry-run] build {} package(s) across {} batch(es):",
-            plan.build_set().len(),
-            plan.batches().len()
-        );
-        for (idx, batch) in plan.batches().iter().enumerate() {
-            crate::cli_output!("  batch {}: {}", idx + 1, batch.join(", "));
+        let end_step = if request.fetch_only {
+            "fetch"
+        } else if let Some(ref until) = request.until_stage {
+            until.as_str()
+        } else if request.seal {
+            "seal"
+        } else {
+            "staging"
+        };
+        let mut seen = std::collections::HashSet::new();
+        let mut rows = Vec::new();
+        for task in plan.build_set() {
+            let base = BuildExecutionPlan::task_base_name(task).to_string();
+            if !seen.insert(base.clone()) {
+                continue;
+            }
+            let plan_path = plan.plan_path_for_task(task);
+            let manifest_opt = plan_path.and_then(|p| PlanManifest::from_file(p).ok());
+            let ver = manifest_opt
+                .as_ref()
+                .map(|m| {
+                    format!(
+                        "{}-{}",
+                        m.metadata.version.as_deref().unwrap_or("-"),
+                        m.metadata.release
+                    )
+                })
+                .unwrap_or_else(|| "-".to_string());
+            let range = match (manifest_opt.as_ref(), plan_path.and_then(|p| p.parent())) {
+                (Some(manifest), Some(plan_dir)) => foundry.predict_execution_range(
+                    manifest,
+                    plan_dir,
+                    false,
+                    request.force,
+                    request.clean,
+                    request.no_cache,
+                    end_step,
+                ),
+                _ => wright_model::pipeline::ExecutionRange::span("fetch", end_step),
+            };
+            let is_target = explicit_targets.is_empty() || explicit_targets.contains(&base);
+            let group = if is_target {
+                wright_model::pipeline::ResolutionGroup::Targets
+            } else {
+                wright_model::pipeline::ResolutionGroup::Dependencies
+            };
+            let has_bootstrap = plan
+                .build_set()
+                .iter()
+                .any(|t| t == &format!("{base}:bootstrap"));
+            let display_name = if has_bootstrap {
+                format!("{base} (bootstrap)")
+            } else {
+                base
+            };
+            rows.push(crate::util::panel::ResolutionRow::new(
+                group,
+                display_name,
+                None,
+                &ver,
+                range,
+                wright_model::pipeline::CausalOrigin::Target,
+            ));
         }
+        for line in crate::util::panel::format_resolution_report(&rows) {
+            crate::cli_output!("{line}");
+        }
+        crate::cli_output!("{}", crate::util::panel::format_dry_run_summary(&rows));
         return Ok(());
     }
 
@@ -163,23 +227,7 @@ pub async fn execute_build(
                 crate::operations::cache_purge::execute(&purge).await?;
             }
             let started = std::time::Instant::now();
-            let nodes = if request.seal {
-                wright_model::pipeline::PipelineNode::BUILD_AND_SEAL_CHAIN.to_vec()
-            } else {
-                wright_model::pipeline::PipelineNode::BUILD_ONLY_CHAIN.to_vec()
-            };
-            let mut viewport_guard = crate::util::progress::PipelineViewportGuard::begin(
-                vec![crate::util::progress::ViewportWaveSpec {
-                    plans: vec![crate::util::progress::ViewportPlanSpec {
-                        name: manifest.metadata.name.clone(),
-                        nodes,
-                        blocker: None,
-                        is_rebuild: false,
-                        is_cached: false,
-                    }],
-                }],
-                quiet,
-            );
+            let mut deck_guard = crate::util::progress::LiveDeckGuard::begin(1, quiet);
             let foundry = Foundry::new(config.clone());
             let mut extra_env = HashMap::new();
             if request.mvp {
@@ -220,16 +268,16 @@ pub async fn execute_build(
                 } else {
                     wright_model::pipeline::PipelineNode::Fetch
                 };
-                crate::util::progress::viewport_fail_plan(
+                crate::util::progress::deck_fail_plan(
                     &manifest.metadata.name,
                     failed_node,
                     drilldown,
                 );
-                viewport_guard.finish_with_summary(started.elapsed());
+                deck_guard.finish(started.elapsed(), 0);
                 return Err(err);
             }
             if request.seal {
-                crate::util::progress::viewport_start_node(
+                crate::util::progress::deck_start_node(
                     &manifest.metadata.name,
                     wright_model::pipeline::PipelineNode::Seal,
                 );
@@ -241,16 +289,16 @@ pub async fn execute_build(
                 )
                 .await
                 .map_err(|e| WrightError::context(format!("seal {}", target), e))?;
-                crate::util::progress::viewport_finish_node(
+                crate::util::progress::deck_finish_node(
                     &manifest.metadata.name,
                     wright_model::pipeline::PipelineNode::Seal,
                 );
             }
-            crate::util::progress::viewport_finish_plan(
+            crate::util::progress::deck_finish_plan(
                 &manifest.metadata.name,
                 wright_model::pipeline::PlanOutcome::Built,
             );
-            viewport_guard.finish_with_summary(started.elapsed());
+            deck_guard.finish(started.elapsed(), 0);
             return Ok(());
         }
     }
